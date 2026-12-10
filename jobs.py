@@ -14,6 +14,7 @@ from pathlib import Path
 
 import paths
 import audio_engine
+import combine_engine
 import common
 import deinterlace_engine
 import esrgan_engine
@@ -28,7 +29,7 @@ for d in (UPLOADS, OUTPUTS):
     d.mkdir(parents=True, exist_ok=True)
 
 MAX_LOG_LINES = 400
-TYPES = ("upscale", "interpolate", "deinterlace", "audio", "subtitles")
+TYPES = ("upscale", "interpolate", "deinterlace", "combine", "audio", "subtitles")
 
 
 class OptionError(ValueError):
@@ -46,7 +47,7 @@ def validate(jtype, o, kind):
     """Return a cleaned options dict, or raise OptionError. `kind` is 'video' or 'audio'."""
     if jtype not in TYPES:
         raise OptionError(f"Unknown job type: {jtype!r}")
-    if jtype in ("upscale", "interpolate", "deinterlace") and kind != "video":
+    if jtype in ("upscale", "interpolate", "deinterlace", "combine") and kind != "video":
         raise OptionError("This tool needs a video file.")
     q = _choice(o, "quality", ("fast", "high", "max"), "high")
     if jtype == "upscale":
@@ -62,6 +63,17 @@ def validate(jtype, o, kind):
     if jtype == "deinterlace":
         return {"mode": _choice(o, "mode", ("auto", "always"), "auto"),
                 "rate": _choice(o, "rate", ("frame", "field"), "frame"), "quality": q}
+    if jtype == "combine":
+        try:
+            offset = float(o.get("offset", 0) or 0)
+        except (TypeError, ValueError):
+            raise OptionError("Audio offset must be a number of seconds.")
+        if not -60 <= offset <= 60:
+            raise OptionError("Audio offset must be between -60 and 60 seconds.")
+        return {"audio_path": str(o.get("audio_path", "")),      # validated by the server
+                "mode": _choice(o, "mode", combine_engine.MODES, "replace"),
+                "length": _choice(o, "length", combine_engine.LENGTHS, "video"),
+                "offset": offset}
     if jtype == "audio":
         mode = _choice(o, "mode", list(audio_engine.MODES.values()), "extend")
         out = _choice(o, "output", ("video", "flac", "wav", "m4a", "mp3"), "video")
@@ -130,6 +142,16 @@ def run_deinterlace(src, o, ctx):
         log=ctx.log, cancel=ctx.cancel)
 
 
+def run_combine(src, o, ctx):
+    ext = ".mkv" if src.suffix.lower() in (".mkv", ".webm") else ".mp4"
+    dst = ctx.outdir / f"{src.stem}_combined{ext}"
+    ctx.progress(0, "Starting…")
+    combine_engine.combine(
+        src, Path(o["audio_path"]), dst, o["mode"], o["length"], o["offset"],
+        progress=lambda d, t: ctx.progress(d / t if t else 0, f"{int(100 * d / t) if t else 0}%"),
+        log=ctx.log, cancel=ctx.cancel)
+
+
 def run_audio(src, o, ctx):
     if o["output"] == "video":
         ext = src.suffix.lower() if src.suffix.lower() in (".mp4", ".mkv", ".mov") else ".mp4"
@@ -147,7 +169,7 @@ def run_subtitles(src, o, ctx):
                              progress=ctx.progress, log=ctx.log, cancel=ctx.cancel)
 
 
-RUNNERS = {"upscale": run_upscale, "interpolate": run_interpolate, "deinterlace": run_deinterlace,
+RUNNERS = {"upscale": run_upscale, "interpolate": run_interpolate, "deinterlace": run_deinterlace, "combine": run_combine,
            "audio": run_audio, "subtitles": run_subtitles}
 
 

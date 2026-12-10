@@ -50,10 +50,11 @@ const TOOLS = {
   upscale: { label: "Upscale", needs: "video", desc: "Increase resolution with Real-ESRGAN. Slow: roughly 0.1–3 s per frame depending on the model." },
   interpolate: { label: "Frame rate", needs: "video", desc: "Create smooth in-between frames with RIFE (e.g. 24 → 48 fps)." },
   deinterlace: { label: "De-interlace", needs: "video", desc: "Remove combing from interlaced footage (broadcast, DVD, camcorder) and save it as a progressive video. Fast; no AI model." },
+  combine: { label: "Combine", needs: "video", desc: "Put an audio track onto a video: replace its sound, or add it as a second track. The picture is copied untouched, so it's fast and lossless." },
   audio: { label: "Audio", needs: "any", desc: "Denoise and/or restore high frequencies. Bandwidth extension is slow (about 2–8× real time)." },
   subtitles: { label: "Subtitles", needs: "any", desc: "Generate .srt/.vtt subtitles with Whisper, optionally embedded into a copy of the video." },
 };
-const state = { tool: store.get("tool") in TOOLS ? store.get("tool") : "upscale", file: null, opts: null, uploading: false };
+const state = { tool: store.get("tool") in TOOLS ? store.get("tool") : "upscale", file: null, audioFile: null, opts: null, uploading: false };
 
 // ---------------------------------------------------------------- login
 function showLogin() { $("#login").hidden = false; setTimeout(() => $("#pw").focus(), 50); }
@@ -124,6 +125,12 @@ function renderForm() {
       field("When", select("mode", [{ value: "auto", label: "Only if interlaced (auto-detect)" }, { value: "always", label: "Force" }], "auto"), "Auto stops with a message if the video looks progressive."),
       field("Output frame rate", select("rate", [{ value: "frame", label: "Same as source (one frame per frame)" }, { value: "field", label: "Double (one frame per field, smoother motion)" }], "frame"), "Double gives e.g. 59.94 fps from 29.97i."),
       field("Output quality", select("quality", q, "high")));
+  } else if (tool === "combine") {
+    form.append(
+      field("Audio to add", audioPicker(), "A separate audio file, or the sound from another video."),
+      field("What to do", select("mode", [{ value: "replace", label: "Replace the video's audio" }, { value: "add", label: "Add as an extra audio track (keep the original)" }], "replace")),
+      field("Length", select("length", [{ value: "video", label: "Match the video (pad with silence / cut the end)" }, { value: "shortest", label: "End at whichever is shorter" }], "video")),
+      field("Audio offset (seconds)", h("input", { type: "number", name: "offset", value: "0", step: "0.1", min: "-60", max: "60" }), "Positive delays the audio, negative makes it earlier. Use it to fix lip-sync."));
   } else if (tool === "audio") {
     const o = O.audio;
     if (!o.audiosr_env) form.append(h("div", { class: "notice" }, "Bandwidth extension isn't installed on the server. Run ./setup_audio.sh there first."));
@@ -170,12 +177,14 @@ function updateSizeNote() {
 
 function readForm() {
   const o = {};
+  if (state.tool === "combine" && state.audioFile) o.audio_path = state.audioFile.path;
   for (const el of $("#optForm").elements) {
     if (!el.name) continue;
     if (el.type === "radio") { if (el.checked) o[el.name] = el.value; }
     else if (el.type === "checkbox") o[el.name] = el.checked;
     else o[el.name] = el.value;
   }
+  if ("offset" in o) o.offset = Number(o.offset) || 0;
   for (const k of ["outscale", "tile", "mult", "steps"]) if (k in o) o[k] = Number(o[k]);
   if ("scale" in o) o.scale = Number(o.scale);
   if ("language" in o && o.language === "") o.language = null;
@@ -184,7 +193,8 @@ function readForm() {
 
 function updateAdd() {
   const f = state.file, need = TOOLS[state.tool].needs;
-  const ok = f && !state.uploading && (need === "any" || f.kind === "video");
+  const ok = f && !state.uploading && (need === "any" || f.kind === "video") &&
+    (state.tool !== "combine" || (state.audioFile && state.audioFile.audio));
   $("#addBtn").disabled = !ok;
   $("#addBtn").title = f && !ok && !state.uploading ? "This tool needs a video file" : "";
 }
@@ -204,18 +214,36 @@ function renderFile() {
     box.append(h("div", { class: "error" }, "This tool needs a video file."));
 }
 
-async function selectPath(path) {
+async function selectPath(path, target = "main") {
   try {
     const info = await api("/probe?path=" + encodeURIComponent(path));
+    if (target === "audio") {
+      if (!info.audio) { toast("That file has no audio."); return; }
+      state.audioFile = { ...info, path };
+      renderForm();
+      return;
+    }
     state.file = { ...info, path };
     renderFile(); renderForm();
   } catch (e) { toast(e.message); }
 }
 
-function upload(file) {
+// The second file for the Combine tool.
+function audioPicker() {
+  const a = state.audioFile;
+  const input = h("input", { type: "file", hidden: true, accept: "audio/*,video/*,.mkv,.ts,.flac" });
+  input.addEventListener("change", () => { const f = input.files[0]; input.value = ""; if (f) handleFile(f, "audio"); });
+  const info = h("div", { id: "audioInfo", class: "muted" },
+    a ? `${a.name}  ·  ${Math.round(a.audio.rate / 100) / 10} kHz ${a.audio.channels} ch ${a.audio.codec}  ·  ${fmtDur(a.audio.duration || 0)}  ·  ${fmtBytes(a.size)}` : "No audio chosen yet.");
+  return h("div", {}, h("div", { class: "row" },
+    h("button", { type: "button", onclick: () => input.click() }, "Upload from this device"),
+    h("button", { type: "button", onclick: () => { pickTarget = "audio"; picker.showModal(); browse(""); } }, "Browse files on the server"),
+    input), info);
+}
+
+function upload(file, box = $("#fileInfo")) {
   return new Promise((resolve, reject) => {
     state.uploading = true; updateAdd();
-    const box = $("#fileInfo");
     const bar = h("i"), label = h("div", { class: "muted" }, "Uploading…");
     box.replaceChildren(h("div", { class: "name" }, file.name), h("div", { class: "bar" }, bar), label);
     const x = new XMLHttpRequest();
@@ -238,10 +266,11 @@ function upload(file) {
     x.send(file);   // streamed from disk by the browser
   });
 }
-async function handleFile(file) {
+async function handleFile(file, target = "main") {
   if (!file) return;
-  try { const r = await upload(file); await selectPath(r.path); toast("Uploaded"); }
-  catch (e) { $("#fileInfo").replaceChildren(h("div", { class: "error" }, e.message)); }
+  const box = target === "audio" ? $("#audioInfo") : $("#fileInfo");
+  try { const r = await upload(file, box); await selectPath(r.path, target); toast("Uploaded"); }
+  catch (e) { if (box) box.replaceChildren(h("div", { class: "error" }, e.message)); }
 }
 $("#uploadBtn").addEventListener("click", () => $("#fileInput").click());
 $("#fileInput").addEventListener("change", e => { handleFile(e.target.files[0]); e.target.value = ""; });
@@ -251,7 +280,7 @@ for (const ev of ["dragleave", "drop"]) drop.addEventListener(ev, e => { e.preve
 drop.addEventListener("drop", e => handleFile(e.dataTransfer.files[0]));
 
 // server-side file browser
-const picker = $("#picker"); let pickParent = null;
+const picker = $("#picker"); let pickParent = null; let pickTarget = "main";
 async function browse(path = "") {
   try {
     const d = await api("/files?path=" + encodeURIComponent(path));
@@ -261,12 +290,12 @@ async function browse(path = "") {
     const ul = $("#pickList"); ul.replaceChildren();
     if (!d.entries.length) ul.append(h("li", { class: "muted" }, "No media files here."));
     for (const e of d.entries) {
-      ul.append(h("li", { onclick: () => e.dir ? browse(e.path) : (picker.close(), selectPath(e.path)) },
+      ul.append(h("li", { onclick: () => e.dir ? browse(e.path) : (picker.close(), selectPath(e.path, pickTarget)) },
         h("span", { class: "nm" }, (e.dir ? "📁 " : "🎞 ") + e.name), h("span", { class: "sz" }, e.dir ? "" : fmtBytes(e.size))));
     }
   } catch (e) { toast(e.message); }
 }
-$("#browseBtn").addEventListener("click", () => { picker.showModal(); browse(""); });
+$("#browseBtn").addEventListener("click", () => { pickTarget = "main"; picker.showModal(); browse(""); });
 $("#pickUp").addEventListener("click", () => pickParent !== null && browse(pickParent));
 $("#pickClose").addEventListener("click", () => picker.close());
 picker.addEventListener("click", e => { if (e.target === picker) picker.close(); });
@@ -284,7 +313,7 @@ $("#addBtn").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- queue
 const cards = new Map(); const openLogs = new Set();
-const LABEL = { upscale: "Upscale", interpolate: "Frame rate", deinterlace: "De-interlace", audio: "Audio", subtitles: "Subtitles" };
+const LABEL = { upscale: "Upscale", interpolate: "Frame rate", deinterlace: "De-interlace", combine: "Combine", audio: "Audio", subtitles: "Subtitles" };
 const STATUS = { queued: "Queued", running: "Running", done: "Done", error: "Failed", cancelled: "Cancelled" };
 
 function makeCard(j) {

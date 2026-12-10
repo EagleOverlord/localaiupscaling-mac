@@ -39,7 +39,7 @@ button.ghost { background: transparent; }
 button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err); }
 button.wide { width: 100%; padding: 10px; margin-top: 8px; }
 
-input[type=text], input[type=password], select {
+input[type=text], input[type=password], input[type=number], select {
   font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border);
   border-radius: 8px; padding: 7px 10px; width: 100%; }
 

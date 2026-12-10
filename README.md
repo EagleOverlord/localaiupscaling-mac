@@ -9,6 +9,7 @@ Upload files and manage jobs from any browser.
 | **Upscale** | Increase resolution 2×–4× | [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) |
 | **Frame rate** | Smooth motion by generating in-between frames (24 → 48 fps) | [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) |
 | **Audio** | Denoise and/or restore missing high frequencies | [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), [AudioSR](https://github.com/haoheliu/versatile_audio_super_resolution) |
+| **Combine** | Put an audio track onto a video (replace or add as an extra track), no re-encoding of the picture | ffmpeg |
 | **Subtitles** | Generate `.srt` / `.vtt`, optionally embedded into a copy of the video | [Whisper](https://github.com/openai/whisper) via [mlx-whisper](https://github.com/ml-explore/mlx-examples) (Mac) or [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (Linux) |
 
 Everything runs locally on your machine. Nothing is sent to a cloud service (models are downloaded

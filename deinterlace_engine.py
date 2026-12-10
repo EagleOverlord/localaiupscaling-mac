@@ -37,8 +37,11 @@ def deinterlace_video(src, dst, mode="auto", rate="frame", quality="high",
             log(line)
 
     try:
-        audio_engine.run_proc(cmd, cancel, on_line=on_line)
+        rc, tail = audio_engine.run_proc(cmd, cancel, on_line=on_line)
     except Cancelled:
         dst.unlink(missing_ok=True)
         raise
+    if rc != 0:
+        dst.unlink(missing_ok=True)
+        raise RuntimeError("ffmpeg failed: " + " | ".join(tail[-3:]))
     log(f"Done: {dst}")

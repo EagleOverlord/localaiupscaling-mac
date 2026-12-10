@@ -298,8 +298,17 @@ async def create_job(request: Request, _=api):
     if not src.is_file():
         raise HTTPException(400, "Choose a file first.")
     info = await run_in_threadpool(probe, str(src), None)
+    options = dict(body.get("options") or {})
+    if body.get("type") == "combine":
+        asrc = safe_path(options.get("audio_path", ""))
+        if not asrc.is_file():
+            raise HTTPException(400, "Choose the audio file to add.")
+        ainfo = await run_in_threadpool(probe, str(asrc), None)
+        if not ainfo["audio"]:
+            raise HTTPException(400, "The chosen audio file has no audio in it.")
+        options["audio_path"] = str(asrc)
     try:
-        opts = jobs_mod.validate(body.get("type"), body.get("options") or {}, info["kind"])
+        opts = jobs_mod.validate(body.get("type"), options, info["kind"])
     except jobs_mod.OptionError as e:
         raise HTTPException(400, str(e))
     return JOBS.submit(body["type"], src, opts)
