@@ -41,6 +41,18 @@ def say(*a):
     print(*a, flush=True)
 
 
+def auto_batch():
+    """How many 5 s segments to diffuse at once. Bigger batches use the GPU better but need
+    more memory; ENHANCER_AUDIOSR_BATCH overrides."""
+    env = os.environ.get("ENHANCER_AUDIOSR_BATCH")
+    if env and env.isdigit() and int(env) > 0:
+        return int(env)
+    if torch.cuda.is_available():
+        free = torch.cuda.mem_get_info()[0] / 2**30
+        return int(max(1, min(8, free // 3)))
+    return 4
+
+
 def estimate_cutoff(x, sr_in):
     """Highest frequency with meaningful energy in a mono 48 kHz signal."""
     n = 4096
@@ -69,6 +81,7 @@ def main():
     ap.add_argument("--guidance", type=float, default=3.5)
     ap.add_argument("--model", default="basic")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--batch", type=int, default=0, help="segments per diffusion call (0 = automatic)")
     a = ap.parse_args()
 
     data, sr_in = sf.read(a.inp, dtype="float32", always_2d=True)  # (n, ch)
@@ -98,31 +111,103 @@ def main():
     total = len(starts)
     acc = np.zeros(n, dtype=np.float32)
     wsum = np.zeros(n, dtype=np.float32)
+
+    # --- speed: several segments per diffusion call, and two threads so one batch's
+    # CPU-side work (the vocoder, on a Mac) overlaps the next batch's GPU work. A lock keeps
+    # the GPU stages one-at-a-time; only the vocoder/post-processing run concurrently.
+    import queue
+    import threading
+    from audiosr.pipeline import make_batch_for_super_resolution, seed_everything
+
+    if torch.cuda.is_available():
+        # TF32 matmuls/convs: much faster on RTX 30/40-series with negligible quality impact.
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
+    fp16 = torch.cuda.is_available() and os.environ.get("ENHANCER_AUDIOSR_FP16") == "1"   # opt-in
+    B = a.batch or auto_batch()
+    say(f"STATUS Processing {total} segments, {B} at a time.")
+    gpu_lock = threading.RLock()
+    for name in ("get_input", "sample_log", "decode_first_stage"):
+        def locked(f):
+            def w(*args, **kw):
+                with gpu_lock:
+                    return f(*args, **kw)
+            return w
+        setattr(model, name, locked(getattr(model, name)))
+    seed_everything(int(a.seed))
+
+    jobs = queue.Queue()
+    for i in range(0, total, B):
+        jobs.put(list(range(i, min(i + B, total))))
+    results = queue.Queue()
+
+    def work(td, wid):
+        while True:
+            try:
+                idxs = jobs.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                batches, keep, meta = [], [], {}
+                for i in idxs:
+                    s0 = starts[i]
+                    seg = mid[s0:s0 + WIN]
+                    L = len(seg)
+                    rms = float(np.sqrt(np.mean(seg ** 2)))
+                    meta[i] = (L, rms)
+                    if rms < 1e-4:                      # silence: nothing to extend
+                        continue
+                    padded = np.zeros(WIN, dtype=np.float32)   # same length for all => batchable
+                    padded[:L] = seg
+                    path = os.path.join(td, f"seg{i}.wav")
+                    sf.write(path, padded, SR, subtype="FLOAT")
+                    batches.append(make_batch_for_super_resolution(path)[0])
+                    keep.append(i)
+                outs = {}
+                if keep:
+                    batch = {k: (torch.cat([d[k] for d in batches], 0) if isinstance(batches[0][k], torch.Tensor)
+                                 else batches[0][k]) for k in batches[0]}
+                    import contextlib
+                    amp = torch.autocast("cuda", dtype=torch.float16) if fp16 else contextlib.nullcontext()
+                    with torch.no_grad(), amp:
+                        res = model.generate_batch(batch, unconditional_guidance_scale=a.guidance,
+                                                   ddim_steps=a.steps, duration=WIN / SR)
+                    for j, i in enumerate(keep):
+                        L, rms = meta[i]
+                        out = np.asarray(res[j]).reshape(-1)[:L].astype(np.float32)
+                        if len(out) < L:
+                            out = np.pad(out, (0, L - len(out)))
+                        out *= rms / (float(np.sqrt(np.mean(out ** 2))) + 1e-9)  # undo normalisation
+                        outs[i] = out
+                for i in idxs:
+                    outs.setdefault(i, np.zeros(meta[i][0], dtype=np.float32))
+                results.put((outs, None))
+            except Exception as e:
+                results.put((None, e))
+                return
+
     with tempfile.TemporaryDirectory() as td:
-        tmp = os.path.join(td, "seg.wav")
-        for i, s in enumerate(starts):
-            seg = mid[s:s + WIN]
-            L = len(seg)
-            rms = float(np.sqrt(np.mean(seg ** 2)))
-            if rms < 1e-4:                      # silence: nothing to extend
-                out = np.zeros(L, dtype=np.float32)
-            else:
-                sf.write(tmp, seg, SR, subtype="FLOAT")
-                res = super_resolution(model, tmp, seed=a.seed, ddim_steps=a.steps,
-                                       guidance_scale=a.guidance)
-                out = np.asarray(res).reshape(-1)[:L].astype(np.float32)
-                if len(out) < L:
-                    out = np.pad(out, (0, L - len(out)))
-                out *= rms / (float(np.sqrt(np.mean(out ** 2))) + 1e-9)  # undo normalisation
-            w = np.ones(L, dtype=np.float32)
-            f = min(OVERLAP, L)
-            if s > 0:
-                w[:f] = np.linspace(0, 1, f, dtype=np.float32)
-            if s + WIN < n:
-                w[-f:] = np.minimum(w[-f:], np.linspace(1, 0, f, dtype=np.float32))
-            acc[s:s + L] += out * w
-            wsum[s:s + L] += w
-            say(f"PROGRESS {i + 1} {total}")
+        threads = [threading.Thread(target=work, args=(td, w), daemon=True) for w in range(2)]
+        for t in threads:
+            t.start()
+        done = 0
+        while done < total:
+            outs, err = results.get()
+            if err is not None:
+                raise err
+            for i, out in outs.items():
+                s0, L = starts[i], len(out)
+                w = np.ones(L, dtype=np.float32)
+                f = min(OVERLAP, L)
+                if s0 > 0:
+                    w[:f] = np.linspace(0, 1, f, dtype=np.float32)
+                if s0 + WIN < n:
+                    w[-f:] = np.minimum(w[-f:], np.linspace(1, 0, f, dtype=np.float32))
+                acc[s0:s0 + L] += out * w
+                wsum[s0:s0 + L] += w
+                done += 1
+                say(f"PROGRESS {done} {total}")
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             elif torch.backends.mps.is_available():

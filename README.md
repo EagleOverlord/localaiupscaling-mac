@@ -119,6 +119,11 @@ GPU is generally several times faster than this for every tool:
 | Subtitles, Whisper large-v3-turbo | about 10× real time (rough, on synthetic speech) |
 | Audio extension, AudioSR | about 4× slower than real time at 50 steps |
 
+Audio bandwidth extension processes several 5-second segments per batch (automatic, based on free
+GPU memory; override with `ENHANCER_AUDIOSR_BATCH=n`) and overlaps CPU and GPU work. On NVIDIA GPUs
+it uses TF32; `ENHANCER_AUDIOSR_FP16=1` additionally turns on fp16 (faster, but not verified for
+quality).
+
 Upscaling is by far the slowest tool. A 14-minute 480p clip with the General model would take
 many hours; the Anime video model takes under an hour. Output above 4K is possible but each frame
 is around 100 MB uncompressed, so 2× is usually the sensible choice for 1080p sources.
