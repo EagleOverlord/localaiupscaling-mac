@@ -20,6 +20,9 @@ once, then cached in `./models`).
   cancel, retry and download. Jobs keep running if you close the tab and survive a server restart.
 - Password login, and file access restricted to a few configured folders.
 - Models live inside the project folder, so it is self-contained.
+- In-app updates: when GitHub has newer commits an **Update available** button appears in the header.
+  It fast-forwards the git checkout, reinstalls dependencies if they changed, and restarts the server.
+  It refuses while jobs are queued or running, and when you have local edits.
 - Output above 4K automatically uses hardware HEVC, because Apple's H.264 encoder can't do 8K.
 
 ## Requirements

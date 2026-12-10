@@ -374,15 +374,49 @@ async function refreshStatus() {
   } catch { /* ignore */ }
 }
 
+// ---------------------------------------------------------------- update
+let updateInfo = null;
+async function checkUpdate(manual = false) {
+  try {
+    updateInfo = await api("/update");
+  } catch (e) { if (manual) toast(e.message); return; }
+  const b = $("#updateBtn");
+  b.hidden = !updateInfo.available;
+  if (updateInfo.available) b.textContent = `Update available (${updateInfo.behind})`;
+  if (manual) toast(updateInfo.available ? "Update available." : (updateInfo.reason || "You're up to date."));
+}
+async function applyUpdate() {
+  const u = updateInfo;
+  if (!u || !u.available) return;
+  if (!u.can_update) { toast(u.reason); return; }
+  const msg = "Update to " + u.latest + "?\n\n" + u.commits.map(c => "• " + c).join("\n") +
+    "\n\nThe server will restart (a few seconds).";
+  if (!confirm(msg)) return;
+  const b = $("#updateBtn");
+  b.disabled = true; b.textContent = "Updating…";
+  try {
+    const r = await post("/update");
+    toast("Updated to " + r.to + ". Restarting…" + (r.notes.length ? " " + r.notes.join(" ") : ""));
+  } catch (e) { toast(e.message); b.disabled = false; b.textContent = `Update available (${u.behind})`; return; }
+  b.textContent = "Restarting…";
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 2000));
+    try { const r = await fetch("/api/me", { credentials: "same-origin" }); if (r.status === 200 || r.status === 401) { location.reload(); return; } } catch { /* still down */ }
+  }
+  toast("Server didn't come back within 2 minutes. Check logs/server.log.");
+}
+$("#updateBtn").addEventListener("click", applyUpdate);
+
 // ---------------------------------------------------------------- start
 let timers = [];
 async function start() {
   timers.forEach(clearInterval); timers = [];
   try { await api("/me"); } catch { return; }
   state.opts = await api("/options");
-  renderTabs(); renderForm(); refreshJobs(); refreshStatus();
+  renderTabs(); renderForm(); refreshJobs(); refreshStatus(); checkUpdate();
   timers.push(setInterval(() => { if (!document.hidden) refreshJobs(); }, 1500));
   timers.push(setInterval(refreshStatus, 30000));
+  timers.push(setInterval(() => { if (!document.hidden) checkUpdate(); }, 6 * 3600 * 1000));
   timers.push(setInterval(async () => { if (!document.hidden) try { state.opts = await api("/options"); } catch { /* ignore */ } }, 20000));
 }
 start();

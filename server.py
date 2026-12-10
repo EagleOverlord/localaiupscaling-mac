@@ -29,6 +29,7 @@ import esrgan_engine
 import jobs as jobs_mod
 import rife_engine
 import subtitle_engine
+import updater
 
 HERE = paths.HERE
 CONFIG_FILE = paths.DATA_DIR / "config.json"
@@ -264,6 +265,24 @@ def status(_=api):
             "disk_free": du.free, "outputs_size": JOBS.disk_usage(),
             "queued": sum(j["status"] == "queued" for j in JOBS.list()),
             "running": sum(j["status"] == "running" for j in JOBS.list())}
+
+
+# ------------------------------------------------------------------ update
+@app.get("/api/update")
+async def update_check(_=api):
+    return await run_in_threadpool(updater.check)
+
+
+@app.post("/api/update")
+async def update_apply(_=api):
+    if any(j["status"] in ("queued", "running") for j in JOBS.list()):
+        raise HTTPException(409, "Jobs are queued or running. Wait for them to finish (or cancel them) first.")
+    try:
+        res = await run_in_threadpool(updater.apply)
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    updater.restart_soon()
+    return res
 
 
 # ------------------------------------------------------------------ jobs
