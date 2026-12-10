@@ -15,6 +15,11 @@ if sys.platform == "darwin":
     # GUI-launched processes often lack Homebrew on PATH; mlx_whisper shells out to `ffmpeg`.
     os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "")
 os.environ["HF_HOME"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "huggingface")
+# Some machines set HF_HUB_ENABLE_HF_TRANSFER=1 globally; that crashes downloads in any Python
+# environment that lacks the optional hf_transfer package, so only keep it where it can work.
+import importlib.util
+if importlib.util.find_spec("hf_transfer") is None:
+    os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
 

@@ -446,14 +446,23 @@ async function refreshSys() {
 
 // ---------------------------------------------------------------- update
 let updateInfo = null;
+function paintUpdateBtn() {
+  const b = $("#updateBtn"), u = updateInfo;
+  b.hidden = false; b.disabled = false;
+  const avail = !!(u && u.available);
+  b.className = avail ? "primary" : "ghost";
+  b.textContent = avail ? `Update available (${u.behind})` : "Check for updates";
+  b.title = u && u.current ? `Version ${u.current}` : "Check GitHub for a newer version";
+}
 async function checkUpdate(manual = false) {
+  const b = $("#updateBtn");
+  if (manual) { b.disabled = true; b.textContent = "Checking…"; }
   try {
     updateInfo = await api("/update");
-  } catch (e) { if (manual) toast(e.message); return; }
-  const b = $("#updateBtn");
-  b.hidden = !updateInfo.available;
-  if (updateInfo.available) b.textContent = `Update available (${updateInfo.behind})`;
-  if (manual) toast(updateInfo.available ? "Update available." : (updateInfo.reason || "You're up to date."));
+  } catch (e) { if (manual) toast(e.message); paintUpdateBtn(); return; }
+  paintUpdateBtn();
+  if (manual) toast(updateInfo.available ? "Update available." :
+    (updateInfo.reason || `You're up to date (version ${updateInfo.current}).`));
 }
 async function applyUpdate() {
   const u = updateInfo;
@@ -475,7 +484,7 @@ async function applyUpdate() {
   }
   toast("Server didn't come back within 2 minutes. Check logs/server.log.");
 }
-$("#updateBtn").addEventListener("click", applyUpdate);
+$("#updateBtn").addEventListener("click", () => (updateInfo && updateInfo.available) ? applyUpdate() : checkUpdate(true));
 
 // ---------------------------------------------------------------- start
 let timers = [];
