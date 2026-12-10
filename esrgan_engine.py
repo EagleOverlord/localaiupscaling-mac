@@ -15,6 +15,7 @@ import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 
+from common import urlopen as _urlopen  # noqa: E402
 from common import (Cancelled, open_reader, open_writer, probe, video_encoder_args,  # noqa: E402,F401
                     write_frame)
 
@@ -134,7 +135,7 @@ def download_model(name, log=print, cancel=None):
         return dest
     tmp = dest.with_suffix(".part")
     log(f"Downloading {fname}…")
-    with urllib.request.urlopen(url) as r, open(tmp, "wb") as f:
+    with _urlopen(url) as r, open(tmp, "wb") as f:
         total = int(r.headers.get("Content-Length", 0))
         got, last = 0, -1
         while True:

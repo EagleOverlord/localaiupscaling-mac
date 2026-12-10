@@ -6,6 +6,7 @@ Pure orchestration (no torch import here): the heavy models run as subprocesses
 """
 import hashlib
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -13,7 +14,7 @@ import urllib.request
 from pathlib import Path
 
 import paths
-from common import Cancelled, find_tool
+from common import Cancelled, find_tool, urlopen as _urlopen
 
 HERE = Path(__file__).resolve().parent
 BIN_DIR = HERE / "bin"
@@ -56,7 +57,8 @@ def ensure_deepfilter(log=print):
     if not DF_BIN.exists():
         log("Downloading DeepFilterNet (~28 MB)…")
         tmp = DF_BIN.with_suffix(".part")
-        urllib.request.urlretrieve(DF_URL, tmp)
+        with _urlopen(DF_URL, timeout=120) as r, open(tmp, "wb") as f:
+            shutil.copyfileobj(r, f)
         digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
         if digest != DF_SHA256:
             tmp.unlink(missing_ok=True)

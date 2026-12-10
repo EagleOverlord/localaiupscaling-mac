@@ -15,6 +15,7 @@ from pathlib import Path
 
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
+from common import urlopen as _urlopen  # noqa: E402
 from common import (Cancelled, find_tool, probe, open_reader, open_writer,  # noqa: E402,F401
                     video_encoder_args, write_frame)
 
@@ -43,7 +44,7 @@ def setup(log=print):
         subprocess.run(["git", "clone", "--depth", "1", REPO_URL, str(RIFE_DIR)], check=True)
     if not (TRAIN_LOG / "flownet.pkl").exists():
         log("Downloading RIFE v4.26 weights (~25 MB)...")
-        with urllib.request.urlopen(WEIGHTS_URL) as r:
+        with _urlopen(WEIGHTS_URL) as r:
             data = r.read()
         TRAIN_LOG.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(io.BytesIO(data)) as z:

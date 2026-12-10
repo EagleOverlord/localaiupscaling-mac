@@ -129,3 +129,18 @@ def write_frame(proc, data):
         proc.wait()
         detail = " | ".join(proc.err_tail) or f"exit code {proc.returncode}"
         raise RuntimeError(f"The video encoder stopped unexpectedly: {detail}") from None
+
+
+def urlopen(url, timeout=60):
+    """urllib.request.urlopen that works even when Python has no root certificates
+    (common with python.org installs): uses certifi, else the macOS system bundle."""
+    import ssl
+    import urllib.request
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        ctx = ssl.create_default_context()
+        if not ctx.cert_store_stats().get("x509_ca") and os.path.exists("/etc/ssl/cert.pem"):
+            ctx = ssl.create_default_context(cafile="/etc/ssl/cert.pem")
+    return urllib.request.urlopen(url, context=ctx, timeout=timeout)

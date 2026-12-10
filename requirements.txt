@@ -4,3 +4,4 @@ numpy
 mlx-whisper
 fastapi
 uvicorn
+certifi
