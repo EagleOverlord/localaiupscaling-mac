@@ -1,6 +1,7 @@
 """Shared helpers: ffmpeg/ffprobe discovery, probing, and raw-frame piping."""
 import json
 import os
+import sys
 import shutil
 import subprocess
 import threading
@@ -16,7 +17,8 @@ def find_tool(name):
     for p in (shutil.which(name), f"/opt/homebrew/bin/{name}", f"/usr/local/bin/{name}"):
         if p and os.path.exists(p):
             return p
-    raise RuntimeError(f"{name} not found. Install it with: brew install ffmpeg")
+    raise RuntimeError(f"{name} not found. Install it with: "
+                       + ("brew install ffmpeg" if sys.platform == "darwin" else "sudo apt install ffmpeg"))
 
 
 def _num(x):
@@ -67,18 +69,31 @@ def encoder_works(args, w, h):
     return _enc_cache[key]
 
 
+def _hw_h264(quality, mac):
+    if mac:
+        return ["-c:v", "h264_videotoolbox"] + (["-b:v", "8M"] if quality == "fast" else ["-q:v", "75"])
+    return ["-c:v", "h264_nvenc", "-preset", "p3" if quality == "fast" else "p5",
+            "-rc", "vbr", "-cq", "26" if quality == "fast" else "21", "-b:v", "0"]
+
+
+def _hw_hevc(quality, mac):
+    if mac:
+        return ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1"] + (["-b:v", "40M"] if quality == "fast" else ["-q:v", "75"])
+    return ["-c:v", "hevc_nvenc", "-tag:v", "hvc1", "-preset", "p3" if quality == "fast" else "p5",
+            "-rc", "vbr", "-cq", "28" if quality == "fast" else "23", "-b:v", "0"]
+
+
 def video_encoder_args(quality, w=1920, h=1080):
     """Best encoder that really works for this output size, in preference order."""
     x264 = ["-c:v", "libx264", "-crf", "14" if quality == "max" else ("20" if quality == "fast" else "17"),
             "-preset", "slow" if quality == "max" else "medium"]
+    mac = sys.platform == "darwin"
     if quality == "max":
         cands = [x264]
     elif w * h > H264_HW_MAX_PIXELS:       # 8K etc.: use hardware HEVC instead of H.264
-        hevc = ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1"] + (["-b:v", "40M"] if quality == "fast" else ["-q:v", "75"])
-        cands = [hevc, x264]
+        cands = [_hw_hevc(quality, mac), x264]
     else:
-        h264 = ["-c:v", "h264_videotoolbox"] + (["-b:v", "8M"] if quality == "fast" else ["-q:v", "75"])
-        cands = [h264, x264]
+        cands = [_hw_h264(quality, mac), x264]
     for c in cands:
         if encoder_works(c, w, h):
             return c
@@ -184,3 +199,32 @@ def urlopen(url, timeout=60):
         if not ctx.cert_store_stats().get("x509_ca") and os.path.exists("/etc/ssl/cert.pem"):
             ctx = ssl.create_default_context(cafile="/etc/ssl/cert.pem")
     return urllib.request.urlopen(url, context=ctx, timeout=timeout)
+
+
+def cuda_lib_env(env=None):
+    """Environment for a subprocess so CTranslate2 (faster-whisper) can find the cuDNN/cuBLAS
+    libraries that the PyTorch pip wheels install under site-packages/nvidia/*/lib."""
+    env = dict(os.environ if env is None else env)
+    if sys.platform != "linux":
+        return env
+    import glob
+    import site
+    libs = []
+    for sp in site.getsitepackages():
+        libs += sorted(glob.glob(os.path.join(sp, "nvidia", "*", "lib")))
+    if libs:
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(libs + [p for p in [env.get("LD_LIBRARY_PATH")] if p])
+    return env
+
+
+def gpu_label():
+    """Short description of the compute device, e.g. 'NVIDIA GeForce RTX 4090' or 'mps'."""
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return torch.cuda.get_device_name(0)
+        if torch.backends.mps.is_available():
+            return "Apple GPU (MPS)"
+    except Exception:
+        pass
+    return "CPU"

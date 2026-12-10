@@ -138,8 +138,8 @@ def roots():
     lib = HERE / "library"
     lib.mkdir(exist_ok=True)
     out.append({"label": "Library (drop files here on the Mac)", "path": lib})
-    movies = Path.home() / "Movies"
-    extra = [Path(p) for p in CFG.get("roots", [])] or ([movies] if movies.is_dir() else [])
+    default = next((p for p in (Path.home() / "Movies", Path.home() / "Videos") if p.is_dir()), None)
+    extra = [Path(p) for p in CFG.get("roots", [])] or ([default] if default else [])
     out += [{"label": p.name or str(p), "path": p} for p in extra if p.is_dir()]
     return [{"label": r["label"], "path": r["path"].resolve()} for r in out]
 
@@ -261,7 +261,7 @@ def options(_=api):
 @app.get("/api/status")
 def status(_=api):
     du = shutil.disk_usage(paths.DATA_DIR)
-    return {"device": str(esrgan_engine.get_device()), "host": socket.gethostname(),
+    return {"device": str(esrgan_engine.get_device()), "gpu": common.gpu_label(), "host": socket.gethostname(),
             "disk_free": du.free, "outputs_size": JOBS.disk_usage(),
             "queued": sum(j["status"] == "queued" for j in JOBS.list()),
             "running": sum(j["status"] == "running" for j in JOBS.list())}

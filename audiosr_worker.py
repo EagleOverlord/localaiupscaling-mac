@@ -84,9 +84,10 @@ def main():
     model = build_model(model_name=a.model, device="auto")
     # The HiFi-GAN vocoder has a layer with >65536 output channels, which MPS can't run
     # (and PYTORCH_ENABLE_MPS_FALLBACK doesn't cover). Run just the vocoder on the CPU.
-    voc = model.first_stage_model.vocoder.to("cpu")
-    voc_forward = voc.forward
-    voc.forward = lambda mel: voc_forward(mel.to("cpu"))
+    if torch.backends.mps.is_available() and not torch.cuda.is_available():
+        voc = model.first_stage_model.vocoder.to("cpu")
+        voc_forward = voc.forward
+        voc.forward = lambda mel: voc_forward(mel.to("cpu"))
 
     starts = list(range(0, max(n - OVERLAP, 1), HOP))
     total = len(starts)
@@ -117,7 +118,9 @@ def main():
             acc[s:s + L] += out * w
             wsum[s:s + L] += w
             say(f"PROGRESS {i + 1} {total}")
-            if torch.backends.mps.is_available():
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            elif torch.backends.mps.is_available():
                 torch.mps.empty_cache()
 
     sr_mid = acc / np.maximum(wsum, 1e-6)

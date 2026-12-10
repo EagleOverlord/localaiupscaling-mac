@@ -6,8 +6,10 @@ Pure orchestration (no torch import here): the heavy models run as subprocesses
 """
 import hashlib
 import os
+import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import urllib.request
@@ -19,10 +21,20 @@ from common import Cancelled, find_tool, urlopen as _urlopen
 HERE = Path(__file__).resolve().parent
 BIN_DIR = HERE / "bin"
 DF_BIN = BIN_DIR / "deep-filter"
-DF_URL = ("https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/"
-          "deep-filter-0.5.6-aarch64-apple-darwin")
-# SHA-256 of the v0.5.6 aarch64-apple-darwin asset as downloaded when this tool was written.
-DF_SHA256 = "4601e7f4e4c03e59a4c5b5000216ef3add3e808799cfccd95e14e83ea4611081"
+_DF_BASE = "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-"
+# (platform, machine) -> (release asset suffix, SHA-256 of the asset as downloaded when this was
+# written; the downloader refuses anything that doesn't match).
+_DF_ASSETS = {
+    ("darwin", "arm64"): ("aarch64-apple-darwin",
+                          "4601e7f4e4c03e59a4c5b5000216ef3add3e808799cfccd95e14e83ea4611081"),
+    ("linux", "x86_64"): ("x86_64-unknown-linux-musl",
+                          "70775e251eee44c0f2451a1e833326cf8bcbbe304d3e7cd12851e6fce72ef7da"),
+    ("linux", "aarch64"): ("aarch64-unknown-linux-gnu",
+                           "14e02a1c0028f3ca0bdf83b62b3336e56ba0556894ef295a95e8573f06557166"),
+}
+_asset = _DF_ASSETS.get((sys.platform, platform.machine()))
+DF_URL = _DF_BASE + _asset[0] if _asset else None
+DF_SHA256 = _asset[1] if _asset else None
 
 AS_PY = HERE / ".venv-audiosr" / "bin" / "python"
 AS_WORKER = HERE / "audiosr_worker.py"
@@ -53,6 +65,8 @@ def ensure_deepfilter(log=print):
     """Download the DeepFilterNet binary (checksum-pinned) if missing."""
     if deepfilter_ready():
         return
+    if DF_URL is None:
+        raise RuntimeError(f"No DeepFilterNet binary is available for {sys.platform}/{platform.machine()}.")
     BIN_DIR.mkdir(exist_ok=True)
     if not DF_BIN.exists():
         log("Downloading DeepFilterNet (~28 MB)…")

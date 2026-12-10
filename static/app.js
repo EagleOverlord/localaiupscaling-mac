@@ -378,7 +378,7 @@ async function refreshJobs() {
 async function refreshStatus() {
   try {
     const s = await api("/status");
-    $("#chip").title = `${s.host} · ${s.device.toUpperCase()} · ${fmtBytes(s.disk_free)} free · outputs ${fmtBytes(s.outputs_size)}`;
+    $("#chip").title = `${s.host} · ${s.gpu || s.device.toUpperCase()} · ${fmtBytes(s.disk_free)} free · outputs ${fmtBytes(s.outputs_size)}`;
   } catch { /* ignore */ }
 }
 

@@ -1,4 +1,4 @@
-"""Subtitle generation: Whisper (MLX) transcription -> readable SRT/VTT cues, optional embedding."""
+"""Subtitle generation: Whisper (MLX or faster-whisper) transcription -> readable SRT/VTT cues, optional embedding."""
 import json
 import os
 import re
@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 import audio_engine
+import common
 import paths
 from audio_engine import audio_info, ffmpeg, has_video, run_proc
 from common import Cancelled, find_tool  # noqa: F401
@@ -16,12 +17,22 @@ HERE = Path(__file__).resolve().parent
 WORKER = HERE / "subtitle_worker.py"
 
 # label -> (HF repo, approx download)
-MODELS = {
+# Apple Silicon uses mlx-whisper; everything else uses faster-whisper (CUDA, or CPU as a fallback).
+# ENHANCER_WHISPER=faster|mlx overrides the choice.
+BACKEND = os.environ.get("ENHANCER_WHISPER") or ("mlx" if sys.platform == "darwin" else "faster")
+_MLX_MODELS = {
     "Large v3 Turbo (recommended)": ("mlx-community/whisper-large-v3-turbo", "~1.6 GB"),
     "Large v3 (most accurate, slower)": ("mlx-community/whisper-large-v3-mlx", "~3 GB"),
     "Medium": ("mlx-community/whisper-medium-mlx", "~1.5 GB"),
     "Small (fast, less accurate)": ("mlx-community/whisper-small-mlx", "~0.5 GB"),
 }
+_FASTER_MODELS = {
+    "Large v3 Turbo (recommended)": ("deepdml/faster-whisper-large-v3-turbo-ct2", "~1.6 GB"),
+    "Large v3 (most accurate, slower)": ("Systran/faster-whisper-large-v3", "~3 GB"),
+    "Medium": ("Systran/faster-whisper-medium", "~1.5 GB"),
+    "Small (fast, less accurate)": ("Systran/faster-whisper-small", "~0.5 GB"),
+}
+MODELS = _MLX_MODELS if BACKEND == "mlx" else _FASTER_MODELS
 LANGUAGES = {"Auto-detect": None, "English": "en", "Spanish": "es", "French": "fr", "German": "de",
              "Italian": "it", "Portuguese": "pt", "Dutch": "nl", "Japanese": "ja", "Chinese": "zh",
              "Korean": "ko", "Russian": "ru", "Arabic": "ar", "Hindi": "hi"}
@@ -197,12 +208,14 @@ def generate(src, dst, model_label, language=None, task="transcribe", prompt="",
             elif line.startswith("ERROR "):
                 errors.append(line[6:])
 
-        cmd = [sys.executable, str(WORKER), str(wav), str(raw), "--model", repo, "--task", task]
+        cmd = [sys.executable, str(WORKER), str(wav), str(raw), "--model", repo, "--task", task,
+               "--backend", BACKEND]
         if language:
             cmd += ["--language", language]
         if prompt.strip():
             cmd += [f"--prompt={prompt.strip()}"]   # "=" form: a hint starting with "-" is safe
-        env = dict(os.environ, HF_HOME=str(paths.HF_HOME), PYTHONWARNINGS="ignore", PYTHONUNBUFFERED="1")
+        env = common.cuda_lib_env(dict(os.environ, HF_HOME=str(paths.HF_HOME), PYTHONWARNINGS="ignore",
+                                       PYTHONUNBUFFERED="1"))
         progress(0.03, "Loading model…")
         rc, tail = run_proc(cmd, cancel, on_line, env)
         if rc != 0 or not raw.exists():

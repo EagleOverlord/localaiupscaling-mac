@@ -174,8 +174,21 @@ def load_model(name, log=print, cancel=None):
     return net
 
 
+def _amp(device):
+    """fp16 autocast on CUDA (about 2x faster); set ENHANCER_FP32=1 to turn it off."""
+    import contextlib
+    if device.type == "cuda" and not os.environ.get("ENHANCER_FP32"):
+        return torch.autocast("cuda", dtype=torch.float16)
+    return contextlib.nullcontext()
+
+
 @torch.no_grad()
 def upscale_tensor(net, img, tile=256, pad=16):
+    with _amp(img.device):
+        return _upscale_tensor(net, img, tile, pad).float()
+
+
+def _upscale_tensor(net, img, tile, pad):
     """img: 1x3xHxW float 0..1 on device -> 1x3x(4H)x(4W). Tiled to bound memory."""
     _, _, h, w = img.shape
     if tile <= 0 or (h <= tile and w <= tile):

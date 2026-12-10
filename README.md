@@ -1,14 +1,15 @@
 # Video Enhancer
 
-A self-hosted web app for AI video and audio enhancement on Apple Silicon Macs. Run it on a Mac
-(for example a headless Mac mini), then upload files and manage jobs from any browser.
+A self-hosted web app for AI video and audio enhancement. It runs on Apple Silicon Macs (Metal/MPS)
+and on Linux machines with an NVIDIA GPU (CUDA), for example a headless Mac mini or Ubuntu box.
+Upload files and manage jobs from any browser.
 
 | Tool | What it does | Built on |
 |---|---|---|
 | **Upscale** | Increase resolution 2×–4× | [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) |
 | **Frame rate** | Smooth motion by generating in-between frames (24 → 48 fps) | [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) |
 | **Audio** | Denoise and/or restore missing high frequencies | [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), [AudioSR](https://github.com/haoheliu/versatile_audio_super_resolution) |
-| **Subtitles** | Generate `.srt` / `.vtt`, optionally embedded into a copy of the video | [Whisper](https://github.com/openai/whisper) via [mlx-whisper](https://github.com/ml-explore/mlx-examples) |
+| **Subtitles** | Generate `.srt` / `.vtt`, optionally embedded into a copy of the video | [Whisper](https://github.com/openai/whisper) via [mlx-whisper](https://github.com/ml-explore/mlx-examples) (Mac) or [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (Linux) |
 
 Everything runs locally on your machine. Nothing is sent to a cloud service (models are downloaded
 once, then cached in `./models`).
@@ -24,25 +25,32 @@ once, then cached in `./models`).
 - In-app updates: when GitHub has newer commits an **Update available** button appears in the header.
   It fast-forwards the git checkout, reinstalls dependencies if they changed, and restarts the server.
   It refuses while jobs are queued or running, and when you have local edits.
-- Output above 4K automatically uses hardware HEVC, because Apple's H.264 encoder can't do 8K.
+- Output above 4K automatically uses hardware HEVC, because hardware H.264 encoders top out around 4K.
+- On NVIDIA GPUs, Real-ESRGAN runs in fp16 (about twice as fast). Set `ENHANCER_FP32=1` to turn that off.
 
 ## Requirements
 
-- An Apple Silicon Mac, macOS 14 or later. The models use PyTorch's MPS backend and Apple's MLX.
-- [Homebrew](https://brew.sh) packages: `ffmpeg`, `git`, and for audio extension `uv` and `python@3.10`.
-- Python 3.13 (the version this was developed on).
-- Disk space: roughly 8 GB for all models (AudioSR alone is about 6 GB), plus room for your videos.
+**Apple Silicon Mac** (macOS 14 or later): uses PyTorch's MPS backend and Apple's MLX.
+- [Homebrew](https://brew.sh) packages: `ffmpeg`, `git`, and for audio extension `uv`.
+
+**Linux with an NVIDIA GPU** (developed against Ubuntu): uses CUDA.
+- A recent NVIDIA driver (CUDA 12 capable). The PyTorch wheels bring their own CUDA libraries, so
+  you don't need the CUDA toolkit. `nvidia-smi` should work.
+- `sudo apt install ffmpeg git python3-venv`. Video is encoded with NVENC when available
+  (otherwise x264 on the CPU).
+
+Both: Python 3.10 or newer, and roughly 8 GB of disk for all models (AudioSR alone is about 6 GB),
+plus room for your videos.
 
 ## Install
 
 ```bash
 git clone https://github.com/EagleOverlord/localaiupscaling-mac.git && cd localaiupscaling-mac
-brew install ffmpeg git
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -r requirements.txt     # picks mlx-whisper on Mac, faster-whisper on Linux
 
 # Optional: bandwidth extension (AudioSR needs old libraries, so it gets its own Python 3.10 env)
-brew install uv python@3.10
+.venv/bin/pip install uv      # or: brew install uv
 ./setup_audio.sh
 ```
 
@@ -52,29 +60,34 @@ Models download automatically the first time each tool is used:
 |---|---|
 | Real-ESRGAN (3 variants) | 2 MB – 64 MB |
 | RIFE v4.26 (plus the Practical-RIFE code, cloned from GitHub) | 25 MB |
-| Whisper large-v3-turbo (other sizes available) | about 1.6 GB |
+| Whisper large-v3-turbo (other sizes available; MLX build on Mac, CTranslate2 build on Linux) | about 1.6 GB |
 | AudioSR | about 6 GB |
-| DeepFilterNet binary | about 28 MB |
+| DeepFilterNet binary (per platform, checksum-checked) | about 28–39 MB |
 
 ## Run
 
 ```bash
-./run.sh            # http://<this-mac>.local:8080
+./run.sh            # http://<this-machine>:8080
 ./run.sh 9000       # different port
 ```
 
 On first start a login password is printed once. It is stored hashed, so it can't be shown again.
 Change it with `python server.py --set-password`.
 
-### Keep it running on a Mac mini
+### Keep it running
 
 ```bash
 ./install_service.sh
 ```
 
-This installs a launchd user agent that starts at login, restarts on a crash, and prevents idle
-sleep. Logs go to `logs/server.log`. Turn on automatic login for that user so the GPU is available
-after a reboot. Remove the agent with the command printed at the top of `install_service.sh`.
+- **macOS:** installs a launchd user agent that starts at login, restarts on a crash, and prevents
+  idle sleep. Turn on automatic login for that user so the GPU is available after a reboot. Remove
+  it with the command printed at the top of `install_service.sh`.
+- **Linux:** installs a systemd user service (`systemctl --user status video-enhancer`) and enables
+  lingering so it keeps running after you log out and across reboots (you may be asked to run
+  `sudo loginctl enable-linger $USER` once).
+
+Logs go to `logs/server.log` on both. The login password is printed there on first start.
 
 ## Security
 
@@ -90,7 +103,8 @@ The server is meant for a trusted network.
 
 ## Performance
 
-Measured on an M1 Max, per 854×480 frame:
+Measured on an M1 Max (Mac), per 854×480 frame. The CUDA path has not been benchmarked; an RTX-class
+GPU is generally several times faster than this for every tool:
 
 | Task | Time per frame |
 |---|---|
@@ -130,7 +144,11 @@ paths.py             data/model locations
   tracks from the source are not carried over.
 - De-interlacing keeps the frame rate (one frame per frame, not per field), and doesn't undo
   3:2 pulldown (telecined film); use Never for that kind of source.
-- Not tested on Intel Macs, Linux or Windows.
+- **The CUDA/Linux path was written without access to an NVIDIA machine.** The shared logic and the
+  faster-whisper worker were tested on a Mac, but CUDA, NVENC and the Linux DeepFilterNet binary have
+  not been run. Please report anything that fails. If CUDA can't be used by Whisper it falls back to
+  the (much slower) CPU and says so in the job log.
+- Not tested on Intel Macs or Windows.
 
 ## Credits and licenses
 

@@ -1,7 +1,8 @@
 torch
 torchvision
 numpy
-mlx-whisper
+mlx-whisper; sys_platform == "darwin"
+faster-whisper; sys_platform != "darwin"
 fastapi
 uvicorn
 certifi
