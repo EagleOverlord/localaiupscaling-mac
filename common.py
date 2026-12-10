@@ -177,6 +177,78 @@ def open_writer(src, dst, w, h, fps, quality, venc=None):
     return proc
 
 
+def prefetch(read_frame, depth=6):
+    """Decode ahead in a background thread so the GPU isn't waiting on ffmpeg.
+    Returns a read_frame() with the same behaviour (None at the end)."""
+    import queue
+    q = queue.Queue(maxsize=depth)
+    stop = threading.Event()
+
+    def work():
+        try:
+            while not stop.is_set():
+                f = read_frame()
+                while not stop.is_set():
+                    try:
+                        q.put(f, timeout=0.2)
+                        break
+                    except queue.Full:
+                        continue
+                if f is None:
+                    return
+        except Exception as e:                      # surface decode errors in the main thread
+            q.put(e)
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def get():
+        f = q.get()
+        if isinstance(f, Exception):
+            raise f
+        return f
+
+    get.stop = stop.set
+    return get
+
+
+class AsyncWriter:
+    """Feeds frames to the encoder from a background thread, so encoding overlaps GPU work.
+    Errors from the encoder are raised by the next write() or by close()."""
+
+    def __init__(self, proc, depth=6):
+        import queue
+        self.proc, self.q, self.err = proc, queue.Queue(maxsize=depth), None
+        self.t = threading.Thread(target=self._work, daemon=True)
+        self.t.start()
+
+    def _work(self):
+        while True:
+            data = self.q.get()
+            if data is None:
+                return
+            if self.err is None:
+                try:
+                    write_frame(self.proc, data)
+                except Exception as e:
+                    self.err = e                    # keep draining so write() never blocks
+
+    def write(self, data):
+        if self.err:
+            raise self.err
+        self.q.put(data)
+
+    def close(self):
+        """Flush everything, then close the encoder's stdin. Raises if encoding failed."""
+        self.q.put(None)
+        self.t.join()
+        try:
+            self.proc.stdin.close()
+        except Exception:
+            pass
+        if self.err:
+            raise self.err
+
+
 def write_frame(proc, data):
     try:
         proc.stdin.write(data)

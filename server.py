@@ -242,7 +242,7 @@ def options(_=api):
         "upscale": {
             "models": [{"id": k, "desc": v[3], "ready": esrgan_engine.model_ready(k)}
                        for k, v in esrgan_engine.MODELS.items()],
-            "outscales": [2, 3, 4], "tiles": [0, 128, 256, 512]},
+            "outscales": [2, 3, 4], "tiles": [0, 128, 256, 512], "default_tile": esrgan_engine.default_tile()},
         "interpolate": {"ready": rife_engine.is_setup(), "mults": [2, 3, 4], "scales": [1.0, 0.5, 0.25]},
         "audio": {
             "modes": [{"id": v, "label": k} for k, v in audio_engine.MODES.items()],

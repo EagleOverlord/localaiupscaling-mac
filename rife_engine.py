@@ -16,7 +16,7 @@ from pathlib import Path
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 from common import urlopen as _urlopen  # noqa: E402
-from common import deinterlace_filter  # noqa: E402
+from common import AsyncWriter, deinterlace_filter, prefetch  # noqa: E402
 from common import (Cancelled, find_tool, probe, open_reader, open_writer,  # noqa: E402,F401
                     video_encoder_args, write_frame)
 
@@ -106,6 +106,8 @@ def interpolate_video(src, dst, multiplier=2, scale=1.0, quality="high",
     import torch
     import torch.nn.functional as F
 
+    if torch.cuda.is_available():
+        torch.backends.cudnn.benchmark = True
     cancel = cancel or threading.Event()
     info = probe(src)
     w, h, fps, total = info["width"], info["height"], info["fps"], info["frames"]
@@ -129,11 +131,14 @@ def interpolate_video(src, dst, multiplier=2, scale=1.0, quality="high",
         return t.permute(1, 2, 0).contiguous().cpu().numpy()
 
     venc = video_encoder_args(quality, w, h)
+    log(f"Video encoder: {venc[1]}" + ("  (CPU: expect low GPU use)" if venc[1].startswith("libx") else ""))
     reader, read_frame = open_reader(src, w, h, deinterlace_filter(src, deinterlace, info, log))
+    read_frame = prefetch(read_frame)
     writer = open_writer(src, dst, w, h, out_fps, quality, venc)
+    aw = AsyncWriter(writer, depth=12)
 
     def write(frame):
-        write_frame(writer, frame.tobytes())
+        aw.write(frame.tobytes())
 
     ok = False
     try:
@@ -162,15 +167,17 @@ def interpolate_video(src, dst, multiplier=2, scale=1.0, quality="high",
             prev, prev_t = cur, cur_t
             done += 1
             progress(done, total)
+        aw.close()                      # flush queued frames; raises if the encoder failed
         ok = True
     finally:
-        try:
-            writer.stdin.close()
-        except Exception:
-            pass
+        read_frame.stop()
         if not ok:
             reader.kill()
             writer.kill()
+            try:
+                aw.close()
+            except Exception:
+                pass
         writer.wait()
         reader.wait()
         if not ok and Path(dst).exists():

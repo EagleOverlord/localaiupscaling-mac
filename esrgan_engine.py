@@ -16,7 +16,7 @@ import torch.nn as nn  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 
 from common import urlopen as _urlopen  # noqa: E402
-from common import deinterlace_filter  # noqa: E402
+from common import AsyncWriter, deinterlace_filter, prefetch  # noqa: E402
 from common import (Cancelled, open_reader, open_writer, probe, video_encoder_args,  # noqa: E402,F401
                     write_frame)
 
@@ -174,6 +174,20 @@ def load_model(name, log=print, cancel=None):
     return net
 
 
+if torch.cuda.is_available():
+    torch.backends.cudnn.benchmark = True        # tiles are a fixed size, so autotuning pays off
+
+
+def default_tile():
+    """Bigger tiles keep a big GPU busier; 256 is the safe choice everywhere else."""
+    try:
+        if torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory >= 10 * 2**30:
+            return 512
+    except Exception:
+        pass
+    return 256
+
+
 def _amp(device):
     """fp16 autocast on CUDA (about 2x faster); set ENHANCER_FP32=1 to turn it off."""
     import contextlib
@@ -220,8 +234,11 @@ def upscale_video(src, dst, model_name, outscale=4.0, tile=256, quality="high",
     log(f"Using device: {device}")
 
     venc = video_encoder_args(quality, ow, oh)     # fail fast if nothing can encode this size
+    log(f"Video encoder: {venc[1]}" + ("  (CPU: expect low GPU use)" if venc[1].startswith("libx") else ""))
     reader, read_frame = open_reader(src, w, h, deinterlace_filter(src, deinterlace, info, log))
+    read_frame = prefetch(read_frame)
     writer = open_writer(src, dst, ow, oh, info["fps_str"], quality, venc)
+    aw = AsyncWriter(writer)
     ok = False
     try:
         done = 0
@@ -237,20 +254,22 @@ def upscale_video(src, dst, model_name, outscale=4.0, tile=256, quality="high",
                 out = F.interpolate(out, size=(oh, ow), mode="bicubic", align_corners=False,
                                     antialias=True)
             out = (out[0].clamp(0, 1) * 255.0).round().byte().permute(1, 2, 0).contiguous()
-            write_frame(writer, out.cpu().numpy().tobytes())
+            aw.write(out.cpu().numpy().tobytes())
             done += 1
             progress(done, total)
         if done == 0:
             raise RuntimeError("Could not read any frames from the input video.")
+        aw.close()                      # flush queued frames; raises if the encoder failed
         ok = True
     finally:
-        try:
-            writer.stdin.close()
-        except Exception:
-            pass
+        read_frame.stop()
         if not ok:
             reader.kill()
             writer.kill()
+            try:
+                aw.close()
+            except Exception:
+                pass
         writer.wait()
         reader.wait()
         if not ok:
