@@ -1,0 +1,142 @@
+# Video Enhancer
+
+A self-hosted web app for AI video and audio enhancement on Apple Silicon Macs. Run it on a Mac
+(for example a headless Mac mini), then upload files and manage jobs from any browser.
+
+| Tool | What it does | Built on |
+|---|---|---|
+| **Upscale** | Increase resolution 2×–4× | [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) |
+| **Frame rate** | Smooth motion by generating in-between frames (24 → 48 fps) | [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) |
+| **Audio** | Denoise and/or restore missing high frequencies | [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), [AudioSR](https://github.com/haoheliu/versatile_audio_super_resolution) |
+| **Subtitles** | Generate `.srt` / `.vtt`, optionally embedded into a copy of the video | [Whisper](https://github.com/openai/whisper) via [mlx-whisper](https://github.com/ml-explore/mlx-examples) |
+
+Everything runs locally on your machine. Nothing is sent to a cloud service (models are downloaded
+once, then cached in `./models`).
+
+## Features
+
+- Browser UI that also works on a phone: upload from your device or browse files on the server.
+- Job queue (one job at a time, since they share the GPU) with progress, time remaining, logs,
+  cancel, retry and download. Jobs keep running if you close the tab and survive a server restart.
+- Password login, and file access restricted to a few configured folders.
+- Models live inside the project folder, so it is self-contained.
+- Output above 4K automatically uses hardware HEVC, because Apple's H.264 encoder can't do 8K.
+
+## Requirements
+
+- An Apple Silicon Mac, macOS 14 or later. The models use PyTorch's MPS backend and Apple's MLX.
+- [Homebrew](https://brew.sh) packages: `ffmpeg`, `git`, and for audio extension `uv` and `python@3.10`.
+- Python 3.13 (the version this was developed on).
+- Disk space: roughly 8 GB for all models (AudioSR alone is about 6 GB), plus room for your videos.
+
+## Install
+
+```bash
+git clone https://github.com/EagleOverlord/localaiupscaling-mac.git && cd localaiupscaling-mac
+brew install ffmpeg git
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+# Optional: bandwidth extension (AudioSR needs old libraries, so it gets its own Python 3.10 env)
+brew install uv python@3.10
+./setup_audio.sh
+```
+
+Models download automatically the first time each tool is used:
+
+| Model | Size |
+|---|---|
+| Real-ESRGAN (3 variants) | 2 MB – 64 MB |
+| RIFE v4.26 (plus the Practical-RIFE code, cloned from GitHub) | 25 MB |
+| Whisper large-v3-turbo (other sizes available) | about 1.6 GB |
+| AudioSR | about 6 GB |
+| DeepFilterNet binary | about 28 MB |
+
+## Run
+
+```bash
+./run.sh            # http://<this-mac>.local:8080
+./run.sh 9000       # different port
+```
+
+On first start a login password is printed once. It is stored hashed, so it can't be shown again.
+Change it with `python server.py --set-password`.
+
+### Keep it running on a Mac mini
+
+```bash
+./install_service.sh
+```
+
+This installs a launchd user agent that starts at login, restarts on a crash, and prevents idle
+sleep. Logs go to `logs/server.log`. Turn on automatic login for that user so the GPU is available
+after a reboot. Remove the agent with the command printed at the top of `install_service.sh`.
+
+## Security
+
+The server is meant for a trusted network.
+
+- Every API route requires login (HttpOnly, SameSite=Strict cookie). Failed logins are delayed and
+  rate-limited. File access is limited to the uploads folder, `library/`, and any folders listed in
+  `data/config.json` (`"roots": [...]`; default `~/Movies`).
+- **Traffic is plain HTTP.** For access from outside your home, put it behind
+  [Tailscale](https://tailscale.com) or an SSH tunnel. Do not expose the port to the internet.
+- State (uploads, outputs, job history, password hash, session secret) is in `./data`. It is
+  gitignored. Don't commit or share that folder.
+
+## Performance
+
+Measured on an M1 Max, per 854×480 frame:
+
+| Task | Time per frame |
+|---|---|
+| Upscale, General (`RealESRGAN_x4plus`) | 2.9 s |
+| Upscale, Anime 6B | 1.0 s |
+| Upscale, Anime video (`animevideov3`) | 0.10 s |
+| Frame rate, RIFE (model only) | 0.024 s |
+| Subtitles, Whisper large-v3-turbo | about 10× real time (rough, on synthetic speech) |
+| Audio extension, AudioSR | about 4× slower than real time at 50 steps |
+
+Upscaling is by far the slowest tool. A 14-minute 480p clip with the General model would take
+many hours; the Anime video model takes under an hour. Output above 4K is possible but each frame
+is around 100 MB uncompressed, so 2× is usually the sensible choice for 1080p sources.
+
+## Layout
+
+```
+server.py            web server (FastAPI): login, files, upload, jobs API
+jobs.py              job queue, option validation, runners
+static/              the browser UI (plain HTML/CSS/JS, no build step)
+esrgan_engine.py     Real-ESRGAN (network code included, no basicsr dependency)
+rife_engine.py       Practical-RIFE setup and interpolation
+audio_engine.py      audio pipeline; audiosr_worker.py runs in the isolated Python 3.10 env
+subtitle_engine.py   Whisper transcription -> readable subtitle cues; subtitle_worker.py runs it
+common.py            ffmpeg helpers, encoder selection
+paths.py             data/model locations
+```
+
+## Known limitations
+
+- The DeepFilterNet denoise mode had not been run end to end when this was written; the bandwidth
+  extension, subtitle, upscale and frame-rate tools were. Report anything that fails.
+- Denoising is built for speech, so strong settings also suppress applause and music.
+- Whisper can invent captions over applause and music; a filter removes the common ones, but skim
+  the output.
+- Output is always H.264 (or HEVC above 4K) in MP4 with AAC audio. Subtitle and extra audio
+  tracks from the source are not carried over.
+- Not tested on Intel Macs, Linux or Windows.
+
+## Credits and licenses
+
+This project only contains glue code. The models and tools it drives belong to their authors, and
+each has its own license, so check them before any commercial use. In particular, AudioSR's model
+weights are published for non-commercial use.
+
+[Practical-RIFE](https://github.com/hzwer/Practical-RIFE) ·
+[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) ·
+[AudioSR](https://github.com/haoheliu/versatile_audio_super_resolution) ·
+[DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) ·
+[Whisper](https://github.com/openai/whisper) ·
+[mlx-whisper](https://github.com/ml-explore/mlx-examples)
+
+The code in this repository is released under the MIT License (see `LICENSE`).

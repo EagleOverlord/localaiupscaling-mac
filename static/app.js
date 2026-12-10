@@ -1,0 +1,388 @@
+"use strict";
+// ---------------------------------------------------------------- helpers
+const $ = (s, el = document) => el.querySelector(s);
+
+// Build DOM safely (no innerHTML: file names come from users).
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(kid));
+  return el;
+}
+const fmtBytes = n => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
+const fmtDur = s => {
+  s = Math.max(0, Math.round(s));
+  const hh = Math.floor(s / 3600), mm = Math.floor(s % 3600 / 60), ss = s % 60;
+  if (hh >= 48) return `${Math.floor(hh / 24)}d ${hh % 24}h`;
+  return hh ? `${hh}h ${String(mm).padStart(2, "0")}m` : mm ? `${mm}m ${String(ss).padStart(2, "0")}s` : `${ss}s`;
+};
+let toastTimer;
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3500);
+}
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
+};
+
+async function api(path, opts = {}) {
+  const r = await fetch("/api" + path, { credentials: "same-origin", ...opts });
+  if (r.status === 401 && path !== "/login") { showLogin(); throw new Error("Login required"); }
+  if (!r.ok) {
+    let m = r.statusText;
+    try { m = (await r.json()).detail || m; } catch { /* not json */ }
+    throw new Error(m);
+  }
+  return r.json();
+}
+const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+
+// ---------------------------------------------------------------- state
+const TOOLS = {
+  upscale: { label: "Upscale", needs: "video", desc: "Increase resolution with Real-ESRGAN. Slow: roughly 0.1–3 s per frame depending on the model." },
+  interpolate: { label: "Frame rate", needs: "video", desc: "Create smooth in-between frames with RIFE (e.g. 24 → 48 fps)." },
+  audio: { label: "Audio", needs: "any", desc: "Denoise and/or restore high frequencies. Bandwidth extension is slow (about 2–8× real time)." },
+  subtitles: { label: "Subtitles", needs: "any", desc: "Generate .srt/.vtt subtitles with Whisper, optionally embedded into a copy of the video." },
+};
+const state = { tool: store.get("tool") in TOOLS ? store.get("tool") : "upscale", file: null, opts: null, uploading: false };
+
+// ---------------------------------------------------------------- login
+function showLogin() { $("#login").hidden = false; setTimeout(() => $("#pw").focus(), 50); }
+$("#loginForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("#loginErr").textContent = "";
+  try {
+    await post("/login", { password: $("#pw").value });
+    $("#pw").value = ""; $("#login").hidden = true;
+    start();
+  } catch (err) { $("#loginErr").textContent = err.message; }
+});
+$("#logout").addEventListener("click", async () => { await post("/logout"); location.reload(); });
+
+// ---------------------------------------------------------------- tabs & form
+function renderTabs() {
+  const tabs = $("#tabs"); tabs.replaceChildren();
+  for (const [id, t] of Object.entries(TOOLS)) {
+    tabs.append(h("button", {
+      class: "tab", type: "button", role: "tab", "aria-selected": String(id === state.tool),
+      onclick: () => { state.tool = id; store.set("tool", id); renderTabs(); renderFile(); renderForm(); },
+    }, t.label));
+  }
+  $("#toolDesc").textContent = TOOLS[state.tool].desc;
+}
+
+function select(name, choices, value) {
+  const el = h("select", { name });
+  for (const c of choices) el.append(h("option", { value: c.value, selected: String(c.value) === String(value), disabled: c.disabled }, c.label));
+  return el;
+}
+function radios(name, choices, value) {
+  return h("div", { class: "radios" }, choices.map(c =>
+    h("label", {}, h("input", { type: "radio", name, value: c.value, checked: String(c.value) === String(value) }), c.label)));
+}
+function field(label, control, help) {
+  return h("div", { class: "field" }, h(control.classList.contains("radios") ? "div" : "label", { class: control.classList.contains("radios") ? "label" : "" }, label), control, help && h("div", { class: "help" }, help));
+}
+const note = ready => ready ? "" : " (will download)";
+const q = [{ value: "fast", label: "Fast" }, { value: "high", label: "High" }, { value: "max", label: "Max (slow CPU encode)" }];
+
+function renderForm() {
+  const form = $("#optForm"); form.replaceChildren();
+  const O = state.opts; if (!O) return;
+  const f = state.file, isVideo = f && f.kind === "video";
+  const tool = state.tool;
+  if (tool === "upscale") {
+    const o = O.upscale;
+    form.append(
+      field("Model", select("model", o.models.map(m => ({ value: m.id, label: m.id + note(m.ready) })), o.models[0].id), "General = best quality, slowest. Anime video = fastest."),
+      field("Output scale", radios("outscale", o.outscales.map(v => ({ value: v, label: v + "×" })), 4), "Models upscale 4×; 2× and 3× are resized down afterwards."),
+      field("Tile size", select("tile", o.tiles.map(v => ({ value: v, label: v ? String(v) : "Whole frame" })), 256), "Smaller tiles use less memory."),
+      field("Output quality", select("quality", q, "high")),
+      h("div", { class: "notice", id: "sizeNote", hidden: true }));
+    form.addEventListener("change", updateSizeNote); updateSizeNote();
+  } else if (tool === "interpolate") {
+    const o = O.interpolate;
+    if (!o.ready) form.append(h("div", { class: "notice" }, "First run sets up Practical-RIFE (a small download)."));
+    form.append(
+      field("Frame rate multiplier", radios("mult", o.mults.map(v => ({ value: v, label: v + "×" })), 2)),
+      field("Processing scale", select("scale", o.scales.map(v => ({ value: v, label: String(v) })), 1.0), "Use 0.5 for 4K: faster, less memory."),
+      field("Output quality", select("quality", q, "high")),
+      h("div", { class: "field" }, h("label", { class: "check" }, h("input", { type: "checkbox", name: "scene", checked: true }), "Hold frames across scene cuts (avoids ghosting)")));
+  } else if (tool === "audio") {
+    const o = O.audio;
+    if (!o.audiosr_env) form.append(h("div", { class: "notice" }, "Bandwidth extension isn't installed on the server. Run ./setup_audio.sh there first."));
+    const outs = [{ value: "video", label: "Video with new audio (picture untouched)", disabled: !isVideo },
+      { value: "flac", label: "FLAC (audio only)" }, { value: "wav", label: "WAV (audio only)" },
+      { value: "m4a", label: "M4A (audio only)" }, { value: "mp3", label: "MP3 (audio only)" }];
+    form.append(
+      field("Mode", select("mode", o.modes.map(m => ({ value: m.id, label: m.label })), "extend")),
+      field("Denoise strength", select("denoise", o.denoise.map(v => ({ value: v, label: v })), o.denoise[0]), "Denoising is built for speech; stronger settings also suppress applause and music."),
+      field("Extension model", select("model", o.models.map(m => ({ value: m.id, label: m.label + (m.ready ? "" : " (6 GB download)") })), "basic")),
+      field("Extension quality", select("steps", [{ value: 25, label: "Fast (25 steps)" }, { value: 50, label: "Balanced (50 steps)" }, { value: 100, label: "Best (100 steps)" }], 50), "More steps are slower; 50 vs 100 is usually a small difference."),
+      field("Output", select("output", outs, isVideo ? "video" : "flac")));
+    const sync = () => {
+      const m = form.elements.mode.value;
+      const dn = m !== "extend", ex = m !== "denoise";
+      for (const n of ["denoise"]) form.elements[n].closest(".field").hidden = !dn;
+      for (const n of ["model", "steps"]) form.elements[n].closest(".field").hidden = !ex;
+    };
+    form.elements.mode.addEventListener("change", sync); sync();
+  } else if (tool === "subtitles") {
+    const o = O.subtitles;
+    form.append(
+      field("Model", select("model", o.models.map(m => ({ value: m.id, label: `${m.id} · ${m.size}` + note(m.ready) })), o.models[0].id)),
+      field("Spoken language", select("language", o.languages.map(l => ({ value: l.id ?? "", label: l.label })), "")),
+      field("Task", select("task", [{ value: "transcribe", label: "Transcribe" }, { value: "translate", label: "Translate to English" }], "transcribe")),
+      field("Names / terms hint (optional)", h("input", { type: "text", name: "hint", maxlength: "300", placeholder: "Host, guests, show name…" }), "Helps with spelling of names."),
+      field("Format", radios("format", [{ value: "srt", label: ".srt" }, { value: "vtt", label: ".vtt" }], "srt")),
+      h("div", { class: "field" }, h("label", { class: "check" }, h("input", { type: "checkbox", name: "embed", disabled: !isVideo }), "Also make a copy of the video with subtitles embedded (no re-encode)")));
+  }
+  updateAdd();
+}
+
+// Show the resulting size, and warn when it is huge (e.g. 1080p x4 = 8K).
+function updateSizeNote() {
+  const note = $("#sizeNote"), v = state.file && state.file.video, el = $("#optForm").elements.outscale;
+  if (!note || !v || !el) { if (note) note.hidden = true; return; }
+  const s = Number(el.value), w = Math.floor(v.width * s / 2) * 2, hh = Math.floor(v.height * s / 2) * 2;
+  const huge = w * hh > 3840 * 2160;
+  note.hidden = !huge;
+  if (huge) note.textContent = `Output will be ${w}×${hh} (above 4K). That works, but each frame is about ` +
+    `${Math.round(w * hh * 3 / 1e6)} MB uncompressed, so it is slow and the file is saved as HEVC. ` +
+    `Consider a smaller output scale.`;
+}
+
+function readForm() {
+  const o = {};
+  for (const el of $("#optForm").elements) {
+    if (!el.name) continue;
+    if (el.type === "radio") { if (el.checked) o[el.name] = el.value; }
+    else if (el.type === "checkbox") o[el.name] = el.checked;
+    else o[el.name] = el.value;
+  }
+  for (const k of ["outscale", "tile", "mult", "steps"]) if (k in o) o[k] = Number(o[k]);
+  if ("scale" in o) o.scale = Number(o.scale);
+  if ("language" in o && o.language === "") o.language = null;
+  return o;
+}
+
+function updateAdd() {
+  const f = state.file, need = TOOLS[state.tool].needs;
+  const ok = f && !state.uploading && (need === "any" || f.kind === "video");
+  $("#addBtn").disabled = !ok;
+  $("#addBtn").title = f && !ok && !state.uploading ? "This tool needs a video file" : "";
+}
+
+// ---------------------------------------------------------------- file selection
+function renderFile() {
+  const box = $("#fileInfo"); box.replaceChildren();
+  const f = state.file; if (!f) return;
+  const bits = [];
+  if (f.video) bits.push(`${f.video.width}×${f.video.height}`, `${f.video.fps.toFixed(2)} fps`);
+  if (f.audio) bits.push(`${Math.round(f.audio.rate / 100) / 10} kHz ${f.audio.channels} ch ${f.audio.codec}`);
+  const dur = f.audio?.duration || (f.video && f.video.frames / f.video.fps) || 0;
+  if (dur) bits.push(fmtDur(dur));
+  bits.push(fmtBytes(f.size));
+  box.append(h("div", { class: "name" }, f.name), h("div", { class: "muted" }, bits.join("  ·  ")));
+  if (TOOLS[state.tool].needs === "video" && f.kind !== "video")
+    box.append(h("div", { class: "error" }, "This tool needs a video file."));
+}
+
+async function selectPath(path) {
+  try {
+    const info = await api("/probe?path=" + encodeURIComponent(path));
+    state.file = { ...info, path };
+    renderFile(); renderForm();
+  } catch (e) { toast(e.message); }
+}
+
+function upload(file) {
+  return new Promise((resolve, reject) => {
+    state.uploading = true; updateAdd();
+    const box = $("#fileInfo");
+    const bar = h("i"), label = h("div", { class: "muted" }, "Uploading…");
+    box.replaceChildren(h("div", { class: "name" }, file.name), h("div", { class: "bar" }, bar), label);
+    const x = new XMLHttpRequest();
+    x.open("PUT", "/api/upload?name=" + encodeURIComponent(file.name));
+    const t0 = Date.now();
+    x.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      bar.style.width = (100 * e.loaded / e.total) + "%";
+      const rate = e.loaded / ((Date.now() - t0) / 1000 || 1);
+      label.textContent = `${fmtBytes(e.loaded)} of ${fmtBytes(e.total)} · ${fmtBytes(rate)}/s`;
+    };
+    const done = () => { state.uploading = false; updateAdd(); };
+    x.onload = () => {
+      done();
+      if (x.status === 401) { showLogin(); return reject(new Error("Login required")); }
+      let body = {}; try { body = JSON.parse(x.responseText); } catch { /* ignore */ }
+      x.status < 300 ? resolve(body) : reject(new Error(body.detail || x.statusText));
+    };
+    x.onerror = () => { done(); reject(new Error("Network error during upload")); };
+    x.send(file);   // streamed from disk by the browser
+  });
+}
+async function handleFile(file) {
+  if (!file) return;
+  try { const r = await upload(file); await selectPath(r.path); toast("Uploaded"); }
+  catch (e) { $("#fileInfo").replaceChildren(h("div", { class: "error" }, e.message)); }
+}
+$("#uploadBtn").addEventListener("click", () => $("#fileInput").click());
+$("#fileInput").addEventListener("change", e => { handleFile(e.target.files[0]); e.target.value = ""; });
+const drop = $("#drop");
+for (const ev of ["dragenter", "dragover"]) drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); });
+for (const ev of ["dragleave", "drop"]) drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); });
+drop.addEventListener("drop", e => handleFile(e.dataTransfer.files[0]));
+
+// server-side file browser
+const picker = $("#picker"); let pickParent = null;
+async function browse(path = "") {
+  try {
+    const d = await api("/files?path=" + encodeURIComponent(path));
+    pickParent = d.parent;
+    $("#pickPath").textContent = d.path || "Locations";
+    $("#pickUp").disabled = d.parent === null;
+    const ul = $("#pickList"); ul.replaceChildren();
+    if (!d.entries.length) ul.append(h("li", { class: "muted" }, "No media files here."));
+    for (const e of d.entries) {
+      ul.append(h("li", { onclick: () => e.dir ? browse(e.path) : (picker.close(), selectPath(e.path)) },
+        h("span", { class: "nm" }, (e.dir ? "📁 " : "🎞 ") + e.name), h("span", { class: "sz" }, e.dir ? "" : fmtBytes(e.size))));
+    }
+  } catch (e) { toast(e.message); }
+}
+$("#browseBtn").addEventListener("click", () => { picker.showModal(); browse(""); });
+$("#pickUp").addEventListener("click", () => pickParent !== null && browse(pickParent));
+$("#pickClose").addEventListener("click", () => picker.close());
+picker.addEventListener("click", e => { if (e.target === picker) picker.close(); });
+
+// ---------------------------------------------------------------- submit
+$("#addBtn").addEventListener("click", async () => {
+  const btn = $("#addBtn"); btn.disabled = true;
+  try {
+    await post("/jobs", { type: state.tool, path: state.file.path, options: readForm() });
+    toast("Added to queue");
+    await refreshJobs();
+  } catch (e) { toast(e.message); }
+  updateAdd();
+});
+
+// ---------------------------------------------------------------- queue
+const cards = new Map(); const openLogs = new Set();
+const LABEL = { upscale: "Upscale", interpolate: "Frame rate", audio: "Audio", subtitles: "Subtitles" };
+const STATUS = { queued: "Queued", running: "Running", done: "Done", error: "Failed", cancelled: "Cancelled" };
+
+function makeCard(j) {
+  const r = {
+    el: h("div", { class: "job" }), title: h("div", { class: "job-title" }), badge: h("span", { class: "badge" }),
+    bar: h("i"), st: h("span", { class: "st" }), eta: h("span"), err: h("div", { class: "err-text" }),
+    actions: h("div", { class: "actions" }), log: h("pre", { class: "log", hidden: true }), key: "",
+  };
+  r.el.append(h("div", { class: "job-head" }, r.title, r.badge), h("div", { class: "bar" }, r.bar),
+    h("div", { class: "job-line" }, r.st, r.eta), r.err, r.actions, r.log);
+  return r;
+}
+
+// Fallback ETA from progress seen by this page (used only if the server doesn't send one).
+function observedEta(c, j) {
+  const t = performance.now() / 1000;
+  if (!c.obs || j.progress < c.obs.p0) c.obs = { p0: j.progress, t0: t };
+  const dt = t - c.obs.t0, dp = j.progress - c.obs.p0;
+  return dt >= 5 && dp > 0 ? (1 - j.progress) * dt / dp : null;
+}
+
+function updateCard(c, j) {
+  c.el.className = "job st-" + j.status;
+  c.title.textContent = j.title;
+  c.badge.textContent = LABEL[j.type] || j.type;
+  c.bar.style.width = (j.status === "done" ? 100 : j.progress * 100) + "%";
+  let text = STATUS[j.status];
+  if (j.status === "running" && j.status_text) text += " · " + j.status_text;
+  if (j.status === "queued") text = "Queued";
+  c.st.textContent = text;
+  let eta = "";
+  if (j.status === "running") {
+    // The server measures speed (excluding model load) and its own clock; fall back to
+    // what this page has observed if talking to an older server.
+    const left = "eta" in j ? j.eta : observedEta(c, j);
+    const elapsed = "elapsed" in j ? j.elapsed : Date.now() / 1000 - j.started;
+    eta = `${fmtDur(elapsed)} elapsed · ` + (left == null ? "estimating time left…" : `~${fmtDur(left)} left`);
+  } else if (j.elapsed != null && j.status === "done") eta = `took ${fmtDur(j.elapsed)}`;
+  else if (j.finished && j.started) eta = `took ${fmtDur(j.finished - j.started)}`;
+  c.eta.textContent = eta;
+  c.err.textContent = j.status === "error" ? j.error || "" : "";
+
+  const key = j.status + "|" + j.outputs.map(o => o.name).join(",") + "|" + openLogs.has(j.id);
+  if (key !== c.key) {
+    c.key = key; c.actions.replaceChildren();
+    if (j.status === "queued" || j.status === "running")
+      c.actions.append(h("button", { type: "button", class: "danger", onclick: () => act(() => post(`/jobs/${j.id}/cancel`)) }, "Cancel"));
+    for (const o of j.outputs)
+      c.actions.append(h("a", { class: "dl", href: `/api/jobs/${j.id}/files/${encodeURIComponent(o.name)}`, download: o.name }, `⬇ ${o.name} (${fmtBytes(o.size)})`));
+    if (j.status === "error" || j.status === "cancelled")
+      c.actions.append(h("button", { type: "button", onclick: () => act(() => post(`/jobs/${j.id}/retry`), "Re-queued") }, "Retry"));
+    c.actions.append(h("button", { type: "button", onclick: () => { openLogs.has(j.id) ? openLogs.delete(j.id) : openLogs.add(j.id); c.key = ""; refreshJobs(); } }, openLogs.has(j.id) ? "Hide log" : "Log"));
+    if (!["queued", "running"].includes(j.status))
+      c.actions.append(h("button", { type: "button", class: "danger", onclick: () => { if (confirm("Delete this job and its output files?")) act(() => api(`/jobs/${j.id}`, { method: "DELETE" })); } }, "Delete"));
+  }
+  c.log.hidden = !openLogs.has(j.id);
+}
+
+async function act(fn, msg) {
+  try { await fn(); if (msg) toast(msg); } catch (e) { toast(e.message); }
+  refreshJobs();
+}
+
+async function refreshJobs() {
+  let jobs;
+  try { jobs = await api("/jobs"); } catch { return; }
+  $("#emptyQueue").hidden = jobs.length > 0;
+  const seen = new Set(), list = $("#jobs");
+  jobs.forEach((j, i) => {
+    seen.add(j.id);
+    let c = cards.get(j.id);
+    if (!c) { c = makeCard(j); cards.set(j.id, c); }
+    updateCard(c, j);
+    if (list.children[i] !== c.el) list.insertBefore(c.el, list.children[i] || null);
+  });
+  for (const [id, c] of cards) if (!seen.has(id)) { c.el.remove(); cards.delete(id); openLogs.delete(id); }
+  for (const id of openLogs) {
+    const c = cards.get(id); if (!c) continue;
+    try {
+      const d = await api("/jobs/" + id);
+      const atEnd = c.log.scrollTop + c.log.clientHeight >= c.log.scrollHeight - 8;
+      c.log.textContent = d.log.join("\n") || "(no log yet)";
+      if (atEnd) c.log.scrollTop = c.log.scrollHeight;
+    } catch { /* job vanished */ }
+  }
+  const active = jobs.filter(j => j.status === "running").length, queued = jobs.filter(j => j.status === "queued").length;
+  document.title = active ? `▶ ${Math.round(100 * jobs.find(j => j.status === "running").progress)}% · Video Enhancer` : "Video Enhancer";
+  $("#chip").textContent = active || queued ? `${active} running · ${queued} queued` : "Idle";
+}
+
+async function refreshStatus() {
+  try {
+    const s = await api("/status");
+    $("#chip").title = `${s.host} · ${s.device.toUpperCase()} · ${fmtBytes(s.disk_free)} free · outputs ${fmtBytes(s.outputs_size)}`;
+  } catch { /* ignore */ }
+}
+
+// ---------------------------------------------------------------- start
+let timers = [];
+async function start() {
+  timers.forEach(clearInterval); timers = [];
+  try { await api("/me"); } catch { return; }
+  state.opts = await api("/options");
+  renderTabs(); renderForm(); refreshJobs(); refreshStatus();
+  timers.push(setInterval(() => { if (!document.hidden) refreshJobs(); }, 1500));
+  timers.push(setInterval(refreshStatus, 30000));
+  timers.push(setInterval(async () => { if (!document.hidden) try { state.opts = await api("/options"); } catch { /* ignore */ } }, 20000));
+}
+start();

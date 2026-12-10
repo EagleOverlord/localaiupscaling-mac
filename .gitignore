@@ -1,0 +1,17 @@
+# environments and caches
+.venv/
+.venv-audiosr/
+__pycache__/
+*.pyc
+.DS_Store
+
+# downloaded on first use (see README)
+models/
+bin/
+Practical-RIFE/
+
+# runtime state: uploads, outputs, job history, password hash, session secret
+data/
+library/
+logs/
+*.part

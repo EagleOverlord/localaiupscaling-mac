@@ -1,0 +1,285 @@
+"""Job queue: one worker thread runs jobs one at a time (they all share the GPU).
+
+Jobs and their logs persist to data/jobs.json so the page can be closed and reopened,
+and the history survives a server restart.
+"""
+import json
+import queue
+import re
+import shutil
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import paths
+import audio_engine
+import common
+import esrgan_engine
+import rife_engine
+import subtitle_engine
+
+DATA = paths.DATA_DIR
+UPLOADS = DATA / "uploads"
+OUTPUTS = DATA / "outputs"
+JOBS_FILE = DATA / "jobs.json"
+for d in (UPLOADS, OUTPUTS):
+    d.mkdir(parents=True, exist_ok=True)
+
+MAX_LOG_LINES = 400
+TYPES = ("upscale", "interpolate", "audio", "subtitles")
+
+
+class OptionError(ValueError):
+    pass
+
+
+def _choice(o, key, allowed, default=None):
+    v = o.get(key, default)
+    if v not in allowed:
+        raise OptionError(f"Invalid {key}: {v!r}")
+    return v
+
+
+def validate(jtype, o, kind):
+    """Return a cleaned options dict, or raise OptionError. `kind` is 'video' or 'audio'."""
+    if jtype not in TYPES:
+        raise OptionError(f"Unknown job type: {jtype!r}")
+    if jtype in ("upscale", "interpolate") and kind != "video":
+        raise OptionError("This tool needs a video file.")
+    q = _choice(o, "quality", ("fast", "high", "max"), "high")
+    if jtype == "upscale":
+        return {"model": _choice(o, "model", list(esrgan_engine.MODELS)),
+                "outscale": int(_choice(o, "outscale", (2, 3, 4), 4)),
+                "tile": int(_choice(o, "tile", (0, 128, 256, 512), 256)), "quality": q}
+    if jtype == "interpolate":
+        return {"mult": int(_choice(o, "mult", (2, 3, 4), 2)),
+                "scale": float(_choice(o, "scale", (1.0, 0.5, 0.25), 1.0)),
+                "scene": bool(o.get("scene", True)), "quality": q}
+    if jtype == "audio":
+        mode = _choice(o, "mode", list(audio_engine.MODES.values()), "extend")
+        out = _choice(o, "output", ("video", "flac", "wav", "m4a", "mp3"), "video")
+        if out == "video" and kind != "video":
+            out = "flac"
+        return {"mode": mode,
+                "denoise": _choice(o, "denoise", list(audio_engine.DENOISE_LEVELS), list(audio_engine.DENOISE_LEVELS)[0]),
+                "model": _choice(o, "model", list(audio_engine.AS_MODELS.values()), "basic"),
+                "steps": int(_choice(o, "steps", (25, 50, 100), 50)), "output": out}
+    lang = o.get("language") or None
+    if lang is not None and lang not in subtitle_engine.LANGUAGES.values():
+        raise OptionError(f"Invalid language: {lang!r}")
+    embed = bool(o.get("embed", False))
+    if embed and kind != "video":
+        raise OptionError("Embedding needs a video file.")
+    return {"model": _choice(o, "model", list(subtitle_engine.MODELS)),
+            "language": lang, "task": _choice(o, "task", ("transcribe", "translate"), "transcribe"),
+            "hint": str(o.get("hint", ""))[:300], "format": _choice(o, "format", ("srt", "vtt"), "srt"),
+            "embed": embed}
+
+
+class Ctx:
+    """What a runner gets: progress/log reporting, cancel flag, and its output folder."""
+
+    def __init__(self, job, mgr, cancel, outdir):
+        self.job, self.mgr, self.cancel, self.outdir = job, mgr, cancel, outdir
+
+    def progress(self, frac, label=""):
+        self.mgr._update(self.job, progress=max(0.0, min(0.995, float(frac))), status_text=label)
+
+    def log(self, msg):
+        self.mgr._log(self.job, str(msg))
+
+
+# ---------------------------------------------------------------- runners
+def _frames(ctx):
+    return lambda d, t: ctx.progress(d / t if t else 0, f"Frame {d}/{t or '?'}")
+
+
+def run_upscale(src, o, ctx):
+    dst = ctx.outdir / f"{src.stem}_upscaled.mp4"
+    ctx.progress(0, "Loading model…")
+    esrgan_engine.upscale_video(src, dst, o["model"], float(o["outscale"]), o["tile"], o["quality"],
+                                progress=_frames(ctx), log=ctx.log, cancel=ctx.cancel)
+
+
+def run_interpolate(src, o, ctx):
+    dst = ctx.outdir / f"{src.stem}_{o['mult']}x_fps.mp4"
+    if not rife_engine.is_setup():
+        ctx.progress(0, "Setting up Practical-RIFE…")
+        rife_engine.setup(log=ctx.log)
+    ctx.progress(0, "Loading model…")
+    rife_engine.load_model()
+    rife_engine.interpolate_video(src, dst, o["mult"], o["scale"], o["quality"], o["scene"],
+                                  progress=_frames(ctx), log=ctx.log, cancel=ctx.cancel)
+
+
+def run_audio(src, o, ctx):
+    if o["output"] == "video":
+        ext = src.suffix.lower() if src.suffix.lower() in (".mp4", ".mkv", ".mov") else ".mp4"
+    else:
+        ext = "." + o["output"]
+    dst = ctx.outdir / f"{src.stem}_audio{ext}"
+    audio_engine.process_audio(
+        src, dst, o["mode"], atten_db=audio_engine.DENOISE_LEVELS[o["denoise"]], model_key=o["model"],
+        steps=o["steps"], progress=ctx.progress, log=ctx.log, cancel=ctx.cancel)
+
+
+def run_subtitles(src, o, ctx):
+    dst = ctx.outdir / f"{src.stem}.{o['format']}"
+    subtitle_engine.generate(src, dst, o["model"], o["language"], o["task"], o["hint"], o["embed"],
+                             progress=ctx.progress, log=ctx.log, cancel=ctx.cancel)
+
+
+RUNNERS = {"upscale": run_upscale, "interpolate": run_interpolate,
+           "audio": run_audio, "subtitles": run_subtitles}
+
+
+# ---------------------------------------------------------------- manager
+class JobManager:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.jobs = {}                    # id -> dict (insertion ordered)
+        self.cancels = {}                 # id -> Event (running/queued only)
+        self.q = queue.Queue()
+        self._last_save = 0.0
+        self._load()
+        threading.Thread(target=self._loop, daemon=True, name="job-worker").start()
+
+    # -- persistence
+    def _load(self):
+        try:
+            data = json.loads(JOBS_FILE.read_text())
+        except Exception:
+            return
+        for j in data:
+            if j["status"] in ("queued", "running"):
+                j.update(status="error", error="The server restarted while this job was running.",
+                         finished=time.time())
+            self.jobs[j["id"]] = j
+
+    def _save(self, force=False):
+        now = time.time()
+        if not force and now - self._last_save < 3:
+            return
+        self._last_save = now
+        with self.lock:
+            tmp = JOBS_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(list(self.jobs.values())))
+            tmp.replace(JOBS_FILE)
+
+    def _update(self, job, **kw):
+        with self.lock:
+            if kw.get("progress", 0) > 0 and job.get("t0") is None:
+                job["t0"], job["p0"] = time.time(), kw["progress"]
+            job.update(kw)
+        self._save()
+
+    def _log(self, job, msg):
+        with self.lock:
+            job["log"].append(msg)
+            del job["log"][:-MAX_LOG_LINES]
+
+    # -- public API
+    def submit(self, jtype, src_path, options, title=None):
+        jid = uuid.uuid4().hex[:12]
+        job = {"id": jid, "type": jtype, "src": str(src_path), "title": title or Path(src_path).name,
+               "options": options, "status": "queued", "progress": 0.0, "status_text": "Queued",
+               "log": [], "outputs": [], "error": None, "created": time.time(), "t0": None, "p0": None,
+               "started": None, "finished": None}
+        with self.lock:
+            self.jobs[jid] = job
+            self.cancels[jid] = threading.Event()
+        self._save(force=True)
+        self.q.put(jid)
+        return self.view(job)
+
+    @staticmethod
+    def _eta(job, now):
+        """Seconds left, from the speed measured since the first unit of work finished.
+        None until there are ~5 s of measurements (model loading is excluded)."""
+        t0, p0, p = job.get("t0"), job.get("p0"), job["progress"]
+        if t0 is None or p <= p0 or now - t0 < 5:
+            return None
+        return (1 - p) * (now - t0) / (p - p0)
+
+    def view(self, job, with_log=False):
+        with self.lock:
+            v = {k: v for k, v in job.items() if k not in ("log", "t0", "p0")}
+            now = time.time()
+            started = job.get("started")
+            v["elapsed"] = (now if job["status"] == "running" else job.get("finished") or now) - started if started else None
+            v["eta"] = self._eta(job, now) if job["status"] == "running" else None
+            if with_log:
+                v["log"] = list(job["log"])
+            else:
+                v["log_tail"] = job["log"][-1] if job["log"] else ""
+            return v
+
+    def list(self):
+        with self.lock:
+            return [self.view(j) for j in reversed(list(self.jobs.values()))]
+
+    def get(self, jid):
+        with self.lock:
+            return self.jobs.get(jid)
+
+    def cancel(self, jid):
+        with self.lock:
+            job, ev = self.jobs.get(jid), self.cancels.get(jid)
+            if not job or job["status"] not in ("queued", "running"):
+                return False
+            ev.set()
+            if job["status"] == "queued":
+                job.update(status="cancelled", status_text="Cancelled", finished=time.time())
+        self._save(force=True)
+        return True
+
+    def delete(self, jid):
+        if not re.fullmatch(r"[0-9a-f]{12}", jid):
+            return False
+        with self.lock:
+            job = self.jobs.get(jid)
+            if not job or job["status"] in ("queued", "running"):
+                return False
+            del self.jobs[jid]
+        shutil.rmtree(OUTPUTS / jid, ignore_errors=True)
+        self._save(force=True)
+        return True
+
+    def disk_usage(self):
+        total = 0
+        for f in OUTPUTS.rglob("*"):
+            if f.is_file():
+                total += f.stat().st_size
+        return total
+
+    # -- worker
+    def _loop(self):
+        while True:
+            jid = self.q.get()
+            with self.lock:
+                job = self.jobs.get(jid)
+                ev = self.cancels.get(jid)
+                if not job or job["status"] != "queued":
+                    self.cancels.pop(jid, None)
+                    continue
+                job.update(status="running", started=time.time(), status_text="Starting…")
+            self._save(force=True)
+            outdir = OUTPUTS / jid
+            outdir.mkdir(parents=True, exist_ok=True)
+            ctx = Ctx(job, self, ev, outdir)
+            try:
+                RUNNERS[job["type"]](Path(job["src"]), job["options"], ctx)
+                files = [{"name": f.name, "size": f.stat().st_size}
+                         for f in sorted(outdir.iterdir()) if f.is_file()]
+                self._update(job, status="done", progress=1.0, status_text="Done", outputs=files)
+            except common.Cancelled:
+                shutil.rmtree(outdir, ignore_errors=True)
+                self._update(job, status="cancelled", status_text="Cancelled")
+            except Exception as e:  # noqa: BLE001 - surface any engine failure to the UI
+                self._log(job, f"ERROR: {e}")
+                self._update(job, status="error", error=str(e), status_text="Failed")
+            finally:
+                self._update(job, finished=time.time())
+                self.cancels.pop(jid, None)
+                self._save(force=True)

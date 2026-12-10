@@ -1,0 +1,131 @@
+"""Shared helpers: ffmpeg/ffprobe discovery, probing, and raw-frame piping."""
+import json
+import os
+import shutil
+import subprocess
+import threading
+
+import numpy as np
+
+
+class Cancelled(Exception):
+    pass
+
+
+def find_tool(name):
+    for p in (shutil.which(name), f"/opt/homebrew/bin/{name}", f"/usr/local/bin/{name}"):
+        if p and os.path.exists(p):
+            return p
+    raise RuntimeError(f"{name} not found. Install it with: brew install ffmpeg")
+
+
+def _num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def probe(path):
+    out = subprocess.run(
+        [find_tool("ffprobe"), "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,nb_frames,duration:format=duration",
+         "-of", "json", str(path)],
+        capture_output=True, text=True, check=True).stdout
+    data = json.loads(out)
+    s = data["streams"][0]
+    num, den = s["r_frame_rate"].split("/")
+    fps = float(num) / float(den)
+    frames = int(_num(s.get("nb_frames")))
+    if frames <= 0:     # MKV etc. often lack a frame count and a stream duration
+        dur = _num(s.get("duration")) or _num(data.get("format", {}).get("duration"))
+        frames = int(dur * fps)
+    if frames <= 0:     # last resort: count packets (reads the container, no decoding)
+        r = subprocess.run(
+            [find_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-count_packets",
+             "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True)
+        frames = int(_num(r.stdout.strip().rstrip(",")))
+    return {"width": int(s["width"]), "height": int(s["height"]), "fps": fps,
+            "fps_str": s["r_frame_rate"], "frames": frames}
+
+
+_enc_cache = {}
+H264_HW_MAX_PIXELS = 4096 * 2304        # Apple's H.264 hardware encoder fails above ~4K
+
+
+def encoder_works(args, w, h):
+    """Test-encode one blank frame at the real output size, so failures show up before any
+    expensive work (e.g. Apple's H.264 encoder can't do 8K, and may be missing when headless)."""
+    key = (tuple(args), w, h)
+    if key not in _enc_cache:
+        r = subprocess.run(
+            [find_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:r=1:d=1",
+             *args, "-pix_fmt", "yuv420p", "-frames:v", "1", "-f", "null", "-"], capture_output=True)
+        _enc_cache[key] = r.returncode == 0
+    return _enc_cache[key]
+
+
+def video_encoder_args(quality, w=1920, h=1080):
+    """Best encoder that really works for this output size, in preference order."""
+    x264 = ["-c:v", "libx264", "-crf", "14" if quality == "max" else ("20" if quality == "fast" else "17"),
+            "-preset", "slow" if quality == "max" else "medium"]
+    if quality == "max":
+        cands = [x264]
+    elif w * h > H264_HW_MAX_PIXELS:       # 8K etc.: use hardware HEVC instead of H.264
+        hevc = ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1"] + (["-b:v", "40M"] if quality == "fast" else ["-q:v", "75"])
+        cands = [hevc, x264]
+    else:
+        h264 = ["-c:v", "h264_videotoolbox"] + (["-b:v", "8M"] if quality == "fast" else ["-q:v", "75"])
+        cands = [h264, x264]
+    for c in cands:
+        if encoder_works(c, w, h):
+            return c
+    raise RuntimeError(f"No video encoder on this machine can write {w}x{h} output. "
+                       "Choose a smaller output scale.")
+
+
+def open_reader(src, w, h):
+    """Returns (process, read_frame()) where read_frame gives an HxWx3 uint8 array or None."""
+    proc = subprocess.Popen(
+        [find_tool("ffmpeg"), "-v", "error", "-i", str(src),
+         "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+    size = w * h * 3
+
+    def read_frame():
+        buf = proc.stdout.read(size)
+        if len(buf) < size:
+            return None
+        return np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 3).copy()
+
+    return proc, read_frame
+
+
+def open_writer(src, dst, w, h, fps, quality, venc=None):
+    """Raw RGB frames in on stdin; audio is taken from `src`. ffmpeg's errors are captured
+    in proc.err_tail so a dead encoder can be reported properly."""
+    venc = venc or video_encoder_args(quality, w, h)
+    proc = subprocess.Popen(
+        [find_tool("ffmpeg"), "-v", "error", "-y",
+         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", f"{fps}", "-i", "-",
+         "-i", str(src), "-map", "0:v", "-map", "1:a?",
+         *venc, "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dst)],
+        stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc.err_tail = []
+
+    def drain():
+        for line in proc.stderr:
+            proc.err_tail = (proc.err_tail + [line.decode(errors='replace').rstrip()])[-8:]
+
+    threading.Thread(target=drain, daemon=True).start()
+    return proc
+
+
+def write_frame(proc, data):
+    try:
+        proc.stdin.write(data)
+    except (BrokenPipeError, OSError):
+        proc.wait()
+        detail = " | ".join(proc.err_tail) or f"exit code {proc.returncode}"
+        raise RuntimeError(f"The video encoder stopped unexpectedly: {detail}") from None

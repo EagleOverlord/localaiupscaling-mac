@@ -1,0 +1,6 @@
+torch
+torchvision
+numpy
+mlx-whisper
+fastapi
+uvicorn

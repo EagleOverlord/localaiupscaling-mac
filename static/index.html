@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Enhancer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="login" class="overlay" hidden>
+  <form id="loginForm" class="panel login">
+    <h2>Video Enhancer</h2>
+    <p class="muted">Enter the server password.</p>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="Password" required>
+    <button class="primary" type="submit">Log in</button>
+    <p id="loginErr" class="error" role="alert"></p>
+  </form>
+</div>
+
+<header class="top">
+  <h1>Video Enhancer</h1>
+  <div class="meta">
+    <span id="chip" class="chip" title="Server status">…</span>
+    <button id="logout" class="ghost" type="button">Log out</button>
+  </div>
+</header>
+
+<main>
+  <section class="panel" id="composer" aria-label="New job">
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <p id="toolDesc" class="muted"></p>
+
+    <div id="drop" class="drop">
+      <div class="drop-text">Drop a file here, or</div>
+      <div class="row">
+        <button type="button" id="uploadBtn">Upload from this device</button>
+        <button type="button" id="browseBtn">Browse files on the server</button>
+        <input type="file" id="fileInput" hidden accept="video/*,audio/*,.mkv,.ts,.flac">
+      </div>
+    </div>
+    <div id="fileInfo" class="fileinfo" aria-live="polite"></div>
+
+    <form id="optForm" autocomplete="off"></form>
+    <button id="addBtn" class="primary wide" type="button" disabled>Add to queue</button>
+  </section>
+
+  <section id="queuePanel" aria-label="Queue">
+    <h2>Queue</h2>
+    <div id="jobs"></div>
+    <p id="emptyQueue" class="muted">Nothing here yet. Choose a file and add a job.</p>
+  </section>
+</main>
+
+<dialog id="picker">
+  <div class="picker-head">
+    <button type="button" id="pickUp" class="ghost">← Up</button>
+    <div id="pickPath" class="muted path"></div>
+    <button type="button" id="pickClose" class="ghost">Close</button>
+  </div>
+  <ul id="pickList" class="picklist"></ul>
+</dialog>
+
+<div id="toast" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>
