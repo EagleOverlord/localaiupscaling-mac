@@ -29,6 +29,7 @@ import esrgan_engine
 import jobs as jobs_mod
 import rife_engine
 import subtitle_engine
+import monitor
 import updater
 
 HERE = paths.HERE
@@ -265,6 +266,12 @@ def status(_=api):
             "disk_free": du.free, "outputs_size": JOBS.disk_usage(),
             "queued": sum(j["status"] == "queued" for j in JOBS.list()),
             "running": sum(j["status"] == "running" for j in JOBS.list())}
+
+
+# ------------------------------------------------------------------ system stats
+@app.get("/api/stats")
+def stats(_=api):
+    return monitor.get()
 
 
 # ------------------------------------------------------------------ update

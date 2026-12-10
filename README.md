@@ -20,6 +20,9 @@ once, then cached in `./models`).
 - Browser UI that also works on a phone: upload from your device or browse files on the server.
 - Job queue (one job at a time, since they share the GPU) with progress, time remaining, logs,
   cancel, retry and download. Jobs keep running if you close the tab and survive a server restart.
+- Live CPU, RAM and GPU usage (plus temperatures where the machine exposes them) in the header.
+  On a Mac, temperatures need the optional `brew install macmon`; on Linux they come from the kernel
+  sensors and `nvidia-smi`.
 - Password login, and file access restricted to a few configured folders.
 - Models live inside the project folder, so it is self-contained.
 - De-interlacing for the Upscale and Frame rate tools (Auto-detect / Always / Never), using ffmpeg's bwdif.

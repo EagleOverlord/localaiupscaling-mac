@@ -411,6 +411,39 @@ async function refreshStatus() {
   } catch { /* ignore */ }
 }
 
+// ---------------------------------------------------------------- system usage
+const sysEls = {};
+function sysStat(key, label) {
+  if (sysEls[key]) return sysEls[key];
+  const e = { box: h("div", { class: "stat" }), val: h("span", { class: "val" }), bar: h("i") };
+  e.box.append(h("b", {}, label), e.val, h("div", { class: "bar" }, e.bar));
+  $("#sys").append(e.box); sysEls[key] = e; return e;
+}
+function setStat(key, label, pct, text, temp, tip) {
+  const e = sysStat(key, label);
+  e.bar.style.width = Math.max(0, Math.min(100, pct ?? 0)) + "%";
+  e.val.replaceChildren(text);
+  if (temp != null) {
+    const cls = temp >= 90 ? "hot" : temp >= 80 ? "warm" : "";
+    e.val.append(" · ", h("span", { class: "temp " + cls }, Math.round(temp) + "°C"));
+    e.box.className = "stat " + cls;
+  } else e.box.className = "stat";
+  e.box.title = tip || "";
+}
+async function refreshSys() {
+  let s; try { s = await api("/stats"); } catch { return; }
+  if (!s.cpu) return;
+  $("#sys").hidden = false;
+  const tip = (s.notes || []).join("\n");
+  setStat("cpu", "CPU", s.cpu.pct, `${Math.round(s.cpu.pct)}%`, s.cpu.temp, tip);
+  setStat("ram", "RAM", s.ram.pct, `${(s.ram.used / 2 ** 30).toFixed(1)} / ${(s.ram.total / 2 ** 30).toFixed(0)} GB`, null, "");
+  if (s.gpu) {
+    const g = s.gpu;
+    const mem = g.mem_total ? ` · ${(g.mem_used / 2 ** 30).toFixed(1)}/${(g.mem_total / 2 ** 30).toFixed(0)} GB` : "";
+    setStat("gpu", "GPU", g.pct, (g.pct == null ? "–" : Math.round(g.pct) + "%") + mem, g.temp, g.name + (tip ? "\n" + tip : ""));
+  }
+}
+
 // ---------------------------------------------------------------- update
 let updateInfo = null;
 async function checkUpdate(manual = false) {
@@ -450,9 +483,10 @@ async function start() {
   timers.forEach(clearInterval); timers = [];
   try { await api("/me"); } catch { return; }
   state.opts = await api("/options");
-  renderTabs(); renderForm(); refreshJobs(); refreshStatus(); checkUpdate();
+  renderTabs(); renderForm(); refreshJobs(); refreshStatus(); checkUpdate(); refreshSys();
   timers.push(setInterval(() => { if (!document.hidden) refreshJobs(); }, 1500));
   timers.push(setInterval(refreshStatus, 30000));
+  timers.push(setInterval(() => { if (!document.hidden) refreshSys(); }, 2000));
   timers.push(setInterval(() => { if (!document.hidden) checkUpdate(); }, 6 * 3600 * 1000));
   timers.push(setInterval(async () => { if (!document.hidden) try { state.opts = await api("/options"); } catch { /* ignore */ } }, 20000));
 }
