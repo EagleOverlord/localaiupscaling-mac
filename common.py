@@ -47,7 +47,8 @@ def probe(path):
             capture_output=True, text=True)
         frames = int(_num(r.stdout.strip().rstrip(",")))
     return {"width": int(s["width"]), "height": int(s["height"]), "fps": fps,
-            "fps_str": s["r_frame_rate"], "frames": frames}
+            "fps_str": s["r_frame_rate"], "frames": frames,
+            "duration": frames / fps if fps else 0}
 
 
 _enc_cache = {}
@@ -85,10 +86,49 @@ def video_encoder_args(quality, w=1920, h=1080):
                        "Choose a smaller output scale.")
 
 
-def open_reader(src, w, h):
+DEINTERLACE_MODES = ("auto", "always", "never")
+_DEINT_FILTER = "bwdif=mode=send_frame:parity=auto:deint=all"
+
+
+def detect_interlaced(src, duration=None):
+    """Sample ~400 frames with ffmpeg's idet filter. True if most are interlaced."""
+    import re
+    cmd = [find_tool("ffmpeg"), "-hide_banner", "-nostats"]
+    if duration and duration > 120:
+        cmd += ["-ss", "30"]          # skip intros/titles, which are often progressive
+    cmd += ["-i", str(src), "-an", "-sn", "-frames:v", "400", "-vf", "idet", "-f", "null", "-"]
+    try:
+        err = subprocess.run(cmd, capture_output=True, text=True, timeout=120).stderr
+    except Exception:
+        return False
+    # ffmpeg can print the summary more than once (some copies are all zeros); sum them.
+    rows = re.findall(r"Multi frame detection:\s*TFF:\s*(\d+)\s*BFF:\s*(\d+)\s*Progressive:\s*(\d+)", err)
+    if not rows:
+        return False
+    tff, bff, prog = (sum(int(r[i]) for r in rows) for i in range(3))
+    total = tff + bff + prog
+    return total > 0 and (tff + bff) / total > 0.5
+
+
+def deinterlace_filter(src, mode, info, log=print):
+    """Return an ffmpeg -vf string (or None) for the requested de-interlace mode."""
+    if mode == "never":
+        return None
+    if mode == "always":
+        log("De-interlacing (bwdif).")
+        return _DEINT_FILTER
+    if detect_interlaced(src, info.get("duration")):
+        log("Interlaced video detected; de-interlacing (bwdif).")
+        return _DEINT_FILTER
+    log("Video looks progressive; not de-interlacing.")
+    return None
+
+
+def open_reader(src, w, h, vf=None):
     """Returns (process, read_frame()) where read_frame gives an HxWx3 uint8 array or None."""
     proc = subprocess.Popen(
         [find_tool("ffmpeg"), "-v", "error", "-i", str(src),
+         *(["-vf", vf] if vf else []),
          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
     size = w * h * 3
 

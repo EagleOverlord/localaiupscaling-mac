@@ -15,6 +15,7 @@ from pathlib import Path
 import paths
 import audio_engine
 import common
+import deinterlace_engine
 import esrgan_engine
 import rife_engine
 import subtitle_engine
@@ -27,7 +28,7 @@ for d in (UPLOADS, OUTPUTS):
     d.mkdir(parents=True, exist_ok=True)
 
 MAX_LOG_LINES = 400
-TYPES = ("upscale", "interpolate", "audio", "subtitles")
+TYPES = ("upscale", "interpolate", "deinterlace", "audio", "subtitles")
 
 
 class OptionError(ValueError):
@@ -45,17 +46,22 @@ def validate(jtype, o, kind):
     """Return a cleaned options dict, or raise OptionError. `kind` is 'video' or 'audio'."""
     if jtype not in TYPES:
         raise OptionError(f"Unknown job type: {jtype!r}")
-    if jtype in ("upscale", "interpolate") and kind != "video":
+    if jtype in ("upscale", "interpolate", "deinterlace") and kind != "video":
         raise OptionError("This tool needs a video file.")
     q = _choice(o, "quality", ("fast", "high", "max"), "high")
     if jtype == "upscale":
         return {"model": _choice(o, "model", list(esrgan_engine.MODELS)),
                 "outscale": int(_choice(o, "outscale", (2, 3, 4), 4)),
-                "tile": int(_choice(o, "tile", (0, 128, 256, 512), 256)), "quality": q}
+                "tile": int(_choice(o, "tile", (0, 128, 256, 512), 256)), "quality": q,
+                "deinterlace": _choice(o, "deinterlace", common.DEINTERLACE_MODES, "auto")}
     if jtype == "interpolate":
         return {"mult": int(_choice(o, "mult", (2, 3, 4), 2)),
                 "scale": float(_choice(o, "scale", (1.0, 0.5, 0.25), 1.0)),
-                "scene": bool(o.get("scene", True)), "quality": q}
+                "scene": bool(o.get("scene", True)), "quality": q,
+                "deinterlace": _choice(o, "deinterlace", common.DEINTERLACE_MODES, "auto")}
+    if jtype == "deinterlace":
+        return {"mode": _choice(o, "mode", ("auto", "always"), "auto"),
+                "rate": _choice(o, "rate", ("frame", "field"), "frame"), "quality": q}
     if jtype == "audio":
         mode = _choice(o, "mode", list(audio_engine.MODES.values()), "extend")
         out = _choice(o, "output", ("video", "flac", "wav", "m4a", "mp3"), "video")
@@ -99,7 +105,8 @@ def run_upscale(src, o, ctx):
     dst = ctx.outdir / f"{src.stem}_upscaled.mp4"
     ctx.progress(0, "Loading model…")
     esrgan_engine.upscale_video(src, dst, o["model"], float(o["outscale"]), o["tile"], o["quality"],
-                                progress=_frames(ctx), log=ctx.log, cancel=ctx.cancel)
+                                progress=_frames(ctx), log=ctx.log, cancel=ctx.cancel,
+                                deinterlace=o["deinterlace"])
 
 
 def run_interpolate(src, o, ctx):
@@ -110,7 +117,17 @@ def run_interpolate(src, o, ctx):
     ctx.progress(0, "Loading model…")
     rife_engine.load_model()
     rife_engine.interpolate_video(src, dst, o["mult"], o["scale"], o["quality"], o["scene"],
-                                  progress=_frames(ctx), log=ctx.log, cancel=ctx.cancel)
+                                  progress=_frames(ctx), log=ctx.log, cancel=ctx.cancel,
+                                  deinterlace=o["deinterlace"])
+
+
+def run_deinterlace(src, o, ctx):
+    dst = ctx.outdir / f"{src.stem}_deinterlaced.mp4"
+    ctx.progress(0, "Starting…")
+    deinterlace_engine.deinterlace_video(
+        src, dst, o["mode"], o["rate"], o["quality"],
+        progress=lambda d, t: ctx.progress(d / t if t else 0, f"{int(100 * d / t) if t else 0}%"),
+        log=ctx.log, cancel=ctx.cancel)
 
 
 def run_audio(src, o, ctx):
@@ -130,7 +147,7 @@ def run_subtitles(src, o, ctx):
                              progress=ctx.progress, log=ctx.log, cancel=ctx.cancel)
 
 
-RUNNERS = {"upscale": run_upscale, "interpolate": run_interpolate,
+RUNNERS = {"upscale": run_upscale, "interpolate": run_interpolate, "deinterlace": run_deinterlace,
            "audio": run_audio, "subtitles": run_subtitles}
 
 

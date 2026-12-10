@@ -16,6 +16,7 @@ import torch.nn as nn  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 
 from common import urlopen as _urlopen  # noqa: E402
+from common import deinterlace_filter  # noqa: E402
 from common import (Cancelled, open_reader, open_writer, probe, video_encoder_args,  # noqa: E402,F401
                     write_frame)
 
@@ -193,7 +194,7 @@ def upscale_tensor(net, img, tile=256, pad=16):
 
 # --------------------------------------------------------------------- video
 def upscale_video(src, dst, model_name, outscale=4.0, tile=256, quality="high",
-                  progress=lambda done, total: None, log=print, cancel=None):
+                  progress=lambda done, total: None, log=print, cancel=None, deinterlace="auto"):
     cancel = cancel or threading.Event()
     info = probe(src)
     w, h, fps, total = info["width"], info["height"], info["fps"], info["frames"]
@@ -206,7 +207,7 @@ def upscale_video(src, dst, model_name, outscale=4.0, tile=256, quality="high",
     log(f"Using device: {device}")
 
     venc = video_encoder_args(quality, ow, oh)     # fail fast if nothing can encode this size
-    reader, read_frame = open_reader(src, w, h)
+    reader, read_frame = open_reader(src, w, h, deinterlace_filter(src, deinterlace, info, log))
     writer = open_writer(src, dst, ow, oh, info["fps_str"], quality, venc)
     ok = False
     try:

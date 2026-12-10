@@ -20,6 +20,7 @@ once, then cached in `./models`).
   cancel, retry and download. Jobs keep running if you close the tab and survive a server restart.
 - Password login, and file access restricted to a few configured folders.
 - Models live inside the project folder, so it is self-contained.
+- De-interlacing for the Upscale and Frame rate tools (Auto-detect / Always / Never), using ffmpeg's bwdif.
 - In-app updates: when GitHub has newer commits an **Update available** button appears in the header.
   It fast-forwards the git checkout, reinstalls dependencies if they changed, and restarts the server.
   It refuses while jobs are queued or running, and when you have local edits.
@@ -127,6 +128,8 @@ paths.py             data/model locations
   the output.
 - Output is always H.264 (or HEVC above 4K) in MP4 with AAC audio. Subtitle and extra audio
   tracks from the source are not carried over.
+- De-interlacing keeps the frame rate (one frame per frame, not per field), and doesn't undo
+  3:2 pulldown (telecined film); use Never for that kind of source.
 - Not tested on Intel Macs, Linux or Windows.
 
 ## Credits and licenses

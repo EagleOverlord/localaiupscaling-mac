@@ -49,6 +49,7 @@ const post = (path, body) => api(path, { method: "POST", headers: { "Content-Typ
 const TOOLS = {
   upscale: { label: "Upscale", needs: "video", desc: "Increase resolution with Real-ESRGAN. Slow: roughly 0.1–3 s per frame depending on the model." },
   interpolate: { label: "Frame rate", needs: "video", desc: "Create smooth in-between frames with RIFE (e.g. 24 → 48 fps)." },
+  deinterlace: { label: "De-interlace", needs: "video", desc: "Remove combing from interlaced footage (broadcast, DVD, camcorder) and save it as a progressive video. Fast; no AI model." },
   audio: { label: "Audio", needs: "any", desc: "Denoise and/or restore high frequencies. Bandwidth extension is slow (about 2–8× real time)." },
   subtitles: { label: "Subtitles", needs: "any", desc: "Generate .srt/.vtt subtitles with Whisper, optionally embedded into a copy of the video." },
 };
@@ -105,6 +106,7 @@ function renderForm() {
       field("Model", select("model", o.models.map(m => ({ value: m.id, label: m.id + note(m.ready) })), o.models[0].id), "General = best quality, slowest. Anime video = fastest."),
       field("Output scale", radios("outscale", o.outscales.map(v => ({ value: v, label: v + "×" })), 4), "Models upscale 4×; 2× and 3× are resized down afterwards."),
       field("Tile size", select("tile", o.tiles.map(v => ({ value: v, label: v ? String(v) : "Whole frame" })), 256), "Smaller tiles use less memory."),
+      field("De-interlace", select("deinterlace", [{ value: "auto", label: "Auto-detect" }, { value: "always", label: "Always" }, { value: "never", label: "Never" }], "auto"), "For broadcast/DVD footage with combing on motion. Auto checks a sample of frames."),
       field("Output quality", select("quality", q, "high")),
       h("div", { class: "notice", id: "sizeNote", hidden: true }));
     form.addEventListener("change", updateSizeNote); updateSizeNote();
@@ -114,8 +116,14 @@ function renderForm() {
     form.append(
       field("Frame rate multiplier", radios("mult", o.mults.map(v => ({ value: v, label: v + "×" })), 2)),
       field("Processing scale", select("scale", o.scales.map(v => ({ value: v, label: String(v) })), 1.0), "Use 0.5 for 4K: faster, less memory."),
+      field("De-interlace", select("deinterlace", [{ value: "auto", label: "Auto-detect" }, { value: "always", label: "Always" }, { value: "never", label: "Never" }], "auto"), "For broadcast/DVD footage with combing on motion. Auto checks a sample of frames."),
       field("Output quality", select("quality", q, "high")),
       h("div", { class: "field" }, h("label", { class: "check" }, h("input", { type: "checkbox", name: "scene", checked: true }), "Hold frames across scene cuts (avoids ghosting)")));
+  } else if (tool === "deinterlace") {
+    form.append(
+      field("When", select("mode", [{ value: "auto", label: "Only if interlaced (auto-detect)" }, { value: "always", label: "Force" }], "auto"), "Auto stops with a message if the video looks progressive."),
+      field("Output frame rate", select("rate", [{ value: "frame", label: "Same as source (one frame per frame)" }, { value: "field", label: "Double (one frame per field, smoother motion)" }], "frame"), "Double gives e.g. 59.94 fps from 29.97i."),
+      field("Output quality", select("quality", q, "high")));
   } else if (tool === "audio") {
     const o = O.audio;
     if (!o.audiosr_env) form.append(h("div", { class: "notice" }, "Bandwidth extension isn't installed on the server. Run ./setup_audio.sh there first."));
@@ -276,7 +284,7 @@ $("#addBtn").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- queue
 const cards = new Map(); const openLogs = new Set();
-const LABEL = { upscale: "Upscale", interpolate: "Frame rate", audio: "Audio", subtitles: "Subtitles" };
+const LABEL = { upscale: "Upscale", interpolate: "Frame rate", deinterlace: "De-interlace", audio: "Audio", subtitles: "Subtitles" };
 const STATUS = { queued: "Queued", running: "Running", done: "Done", error: "Failed", cancelled: "Cancelled" };
 
 function makeCard(j) {

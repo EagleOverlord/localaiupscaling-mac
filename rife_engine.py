@@ -16,6 +16,7 @@ from pathlib import Path
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 from common import urlopen as _urlopen  # noqa: E402
+from common import deinterlace_filter  # noqa: E402
 from common import (Cancelled, find_tool, probe, open_reader, open_writer,  # noqa: E402,F401
                     video_encoder_args, write_frame)
 
@@ -99,7 +100,7 @@ def load_model():
 # --------------------------------------------------------------------- video
 def interpolate_video(src, dst, multiplier=2, scale=1.0, quality="high",
                       scene_detect=True, progress=lambda done, total: None,
-                      log=print, cancel=None):
+                      log=print, cancel=None, deinterlace="auto"):
     """Interpolate `src` to `dst` at `multiplier`x frame rate. Audio is preserved."""
     import numpy as np
     import torch
@@ -128,7 +129,7 @@ def interpolate_video(src, dst, multiplier=2, scale=1.0, quality="high",
         return t.permute(1, 2, 0).contiguous().cpu().numpy()
 
     venc = video_encoder_args(quality, w, h)
-    reader, read_frame = open_reader(src, w, h)
+    reader, read_frame = open_reader(src, w, h, deinterlace_filter(src, deinterlace, info, log))
     writer = open_writer(src, dst, w, h, out_fps, quality, venc)
 
     def write(frame):
