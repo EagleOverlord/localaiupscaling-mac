@@ -19,6 +19,7 @@ import common
 import deinterlace_engine
 import esrgan_engine
 import rife_engine
+import seedvr2_engine
 import subtitle_engine
 
 DATA = paths.DATA_DIR
@@ -29,7 +30,7 @@ for d in (UPLOADS, OUTPUTS):
     d.mkdir(parents=True, exist_ok=True)
 
 MAX_LOG_LINES = 400
-TYPES = ("upscale", "interpolate", "deinterlace", "combine", "audio", "subtitles")
+TYPES = ("upscale", "seedvr2", "interpolate", "deinterlace", "combine", "audio", "subtitles")
 
 
 class OptionError(ValueError):
@@ -47,13 +48,22 @@ def validate(jtype, o, kind):
     """Return a cleaned options dict, or raise OptionError. `kind` is 'video' or 'audio'."""
     if jtype not in TYPES:
         raise OptionError(f"Unknown job type: {jtype!r}")
-    if jtype in ("upscale", "interpolate", "deinterlace", "combine") and kind != "video":
+    if jtype in ("upscale", "seedvr2", "interpolate", "deinterlace", "combine") and kind != "video":
         raise OptionError("This tool needs a video file.")
     q = _choice(o, "quality", ("fast", "high", "max"), "high")
     if jtype == "upscale":
         return {"model": _choice(o, "model", list(esrgan_engine.MODELS)),
                 "outscale": int(_choice(o, "outscale", (2, 3, 4), 4)),
                 "tile": int(_choice(o, "tile", (0, 128, 256, 512), 256)), "quality": q,
+                "deinterlace": _choice(o, "deinterlace", common.DEINTERLACE_MODES, "auto")}
+    if jtype == "seedvr2":
+        b = o.get("batch")
+        return {"model": _choice(o, "model", list(seedvr2_engine.MODELS), seedvr2_engine.default_model()),
+                "resolution": int(_choice(o, "resolution", seedvr2_engine.RESOLUTIONS, 1080)),
+                "batch": int(_choice({"b": b if b not in (None, "") else seedvr2_engine.default_batch()},
+                                     "b", seedvr2_engine.BATCHES, seedvr2_engine.default_batch())),
+                "color": _choice(o, "color", seedvr2_engine.COLORS, "lab"),
+                "tiled": bool(o.get("tiled", False)), "tenbit": bool(o.get("tenbit", False)),
                 "deinterlace": _choice(o, "deinterlace", common.DEINTERLACE_MODES, "auto")}
     if jtype == "interpolate":
         return {"mult": int(_choice(o, "mult", (2, 3, 4), 2)),
@@ -121,6 +131,18 @@ def run_upscale(src, o, ctx):
                                 deinterlace=o["deinterlace"])
 
 
+def run_seedvr2(src, o, ctx):
+    dst = ctx.outdir / f"{src.stem}_seedvr2.mp4"
+    if not seedvr2_engine.is_setup():
+        ctx.progress(0, "Setting up SeedVR2…")
+        seedvr2_engine.setup(log=ctx.log, cancel=ctx.cancel)
+    if not seedvr2_engine.model_ready(o["model"]):
+        ctx.log("The model downloads on first use (it can be several GB).")
+    seedvr2_engine.upscale_video(
+        src, dst, o["model"], o["resolution"], o["batch"], o["color"], o["tiled"], o["tenbit"],
+        o["deinterlace"], progress=ctx.progress, log=ctx.log, cancel=ctx.cancel)
+
+
 def run_interpolate(src, o, ctx):
     dst = ctx.outdir / f"{src.stem}_{o['mult']}x_fps.mp4"
     if not rife_engine.is_setup():
@@ -169,7 +191,7 @@ def run_subtitles(src, o, ctx):
                              progress=ctx.progress, log=ctx.log, cancel=ctx.cancel)
 
 
-RUNNERS = {"upscale": run_upscale, "interpolate": run_interpolate, "deinterlace": run_deinterlace, "combine": run_combine,
+RUNNERS = {"upscale": run_upscale, "seedvr2": run_seedvr2, "interpolate": run_interpolate, "deinterlace": run_deinterlace, "combine": run_combine,
            "audio": run_audio, "subtitles": run_subtitles}
 
 

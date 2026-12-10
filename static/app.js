@@ -47,14 +47,14 @@ const post = (path, body) => api(path, { method: "POST", headers: { "Content-Typ
 
 // ---------------------------------------------------------------- state
 const TOOLS = {
-  upscale: { label: "Upscale", needs: "video", desc: "Increase resolution with Real-ESRGAN. Slow: roughly 0.1–3 s per frame depending on the model." },
+  upscale: { label: "Upscale", needs: "video", desc: "Increase resolution. Real-ESRGAN is the fast, dependable choice; SeedVR2 is a heavy AI model that rebuilds fine detail and needs a lot of GPU memory." },
   interpolate: { label: "Frame rate", needs: "video", desc: "Create smooth in-between frames with RIFE (e.g. 24 → 48 fps)." },
   deinterlace: { label: "De-interlace", needs: "video", desc: "Remove combing from interlaced footage (broadcast, DVD, camcorder) and save it as a progressive video. Fast; no AI model." },
   combine: { label: "Combine", needs: "video", desc: "Put an audio track onto a video: replace its sound, or add it as a second track. The picture is copied untouched, so it's fast and lossless." },
   audio: { label: "Audio", needs: "any", desc: "Denoise and/or restore high frequencies. Bandwidth extension is slow (about 2–8× real time)." },
   subtitles: { label: "Subtitles", needs: "any", desc: "Generate .srt/.vtt subtitles with Whisper, optionally embedded into a copy of the video." },
 };
-const state = { tool: store.get("tool") in TOOLS ? store.get("tool") : "upscale", file: null, audioFile: null, opts: null, uploading: false };
+const state = { tool: store.get("tool") in TOOLS ? store.get("tool") : "upscale", engine: store.get("engine") === "seedvr2" ? "seedvr2" : "esrgan", file: null, audioFile: null, opts: null, uploading: false };
 
 // ---------------------------------------------------------------- login
 function showLogin() { $("#login").hidden = false; setTimeout(() => $("#pw").focus(), 50); }
@@ -102,6 +102,14 @@ function renderForm() {
   const f = state.file, isVideo = f && f.kind === "video";
   const tool = state.tool;
   if (tool === "upscale") {
+    form.append(field("Engine", select("engine", [
+      { value: "esrgan", label: "Real-ESRGAN (fast, dependable)" },
+      { value: "seedvr2", label: "SeedVR2 (AI restoration, slow, needs lots of GPU memory)" }], state.engine)));
+    form.elements.engine.addEventListener("change", e => {
+      state.engine = e.target.value; store.set("engine", state.engine); renderForm();
+    });
+  }
+  if (tool === "upscale" && state.engine === "esrgan") {
     const o = O.upscale;
     form.append(
       field("Model", select("model", o.models.map(m => ({ value: m.id, label: m.id + note(m.ready) })), o.models[0].id), "General = best quality, slowest. Anime video = fastest."),
@@ -111,6 +119,21 @@ function renderForm() {
       field("Output quality", select("quality", q, "high")),
       h("div", { class: "notice", id: "sizeNote", hidden: true }));
     form.addEventListener("change", updateSizeNote); updateSizeNote();
+  } else if (tool === "upscale") {          // engine = SeedVR2
+    const o = O.seedvr2;
+    const gb = m => m.size + " GB";
+    form.append(h("div", { class: "notice" },
+      (o.ready ? "" : "First run installs SeedVR2 (a few minutes). ") +
+      "The chosen model downloads on first use (sizes are shown in the list). " +
+      `This machine has about ${o.memory_gb} GB of GPU/unified memory: use the 3B models unless you have 24 GB or more.`));
+    form.append(
+      field("Model", select("model", o.models.map(m => ({ value: m.id, label: `${m.id} · ${gb(m)}` + note(m.ready) })), o.default_model)),
+      field("Target size (short side)", select("resolution", o.resolutions.map(v => ({ value: v, label: v + "p" })), 1080), "Output height for landscape video. 1080p is the usual choice for old SD footage."),
+      field("Frames per batch", select("batch", o.batches.map(v => ({ value: v, label: String(v) })), o.default_batch), "More frames = steadier detail between frames but more memory. If it runs out of memory, lower this."),
+      field("De-interlace", select("deinterlace", [{ value: "auto", label: "Auto-detect" }, { value: "always", label: "Always" }, { value: "never", label: "Never" }], "auto"), "Interlaced footage should be de-interlaced first, or the model will treat combing as detail."),
+      field("Colour correction", select("color", o.colors.map(v => ({ value: v, label: v })), "lab"), "lab keeps the original colours most faithfully."),
+      h("div", { class: "field" }, h("label", { class: "check" }, h("input", { type: "checkbox", name: "tiled" }), "Reduce memory with VAE tiling (slower; use if you run out of memory)")),
+      h("div", { class: "field" }, h("label", { class: "check" }, h("input", { type: "checkbox", name: "tenbit" }), "10-bit HEVC output (reduces banding in dark gradients)")));
   } else if (tool === "interpolate") {
     const o = O.interpolate;
     if (!o.ready) form.append(h("div", { class: "notice" }, "First run sets up Practical-RIFE (a small download)."));
@@ -185,7 +208,7 @@ function readForm() {
     else o[el.name] = el.value;
   }
   if ("offset" in o) o.offset = Number(o.offset) || 0;
-  for (const k of ["outscale", "tile", "mult", "steps"]) if (k in o) o[k] = Number(o[k]);
+  for (const k of ["outscale", "tile", "mult", "steps", "resolution", "batch"]) if (k in o) o[k] = Number(o[k]);
   if ("scale" in o) o.scale = Number(o.scale);
   if ("language" in o && o.language === "") o.language = null;
   return o;
@@ -304,7 +327,7 @@ picker.addEventListener("click", e => { if (e.target === picker) picker.close();
 $("#addBtn").addEventListener("click", async () => {
   const btn = $("#addBtn"); btn.disabled = true;
   try {
-    await post("/jobs", { type: state.tool, path: state.file.path, options: readForm() });
+    await post("/jobs", { type: state.tool === "upscale" && state.engine === "seedvr2" ? "seedvr2" : state.tool, path: state.file.path, options: readForm() });
     toast("Added to queue");
     await refreshJobs();
   } catch (e) { toast(e.message); }
@@ -313,7 +336,7 @@ $("#addBtn").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- queue
 const cards = new Map(); const openLogs = new Set();
-const LABEL = { upscale: "Upscale", interpolate: "Frame rate", deinterlace: "De-interlace", combine: "Combine", audio: "Audio", subtitles: "Subtitles" };
+const LABEL = { upscale: "Upscale", seedvr2: "SeedVR2", interpolate: "Frame rate", deinterlace: "De-interlace", combine: "Combine", audio: "Audio", subtitles: "Subtitles" };
 const STATUS = { queued: "Queued", running: "Running", done: "Done", error: "Failed", cancelled: "Cancelled" };
 
 function makeCard(j) {

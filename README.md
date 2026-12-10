@@ -7,6 +7,7 @@ Upload files and manage jobs from any browser.
 | Tool | What it does | Built on |
 |---|---|---|
 | **Upscale** | Increase resolution 2×–4× | [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) |
+| | *SeedVR2 engine* | Heavy AI restoration that rebuilds detail (experimental, see limitations) | [SeedVR2](https://github.com/ByteDance-Seed/SeedVR) via [numz's standalone CLI](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler) |
 | **Frame rate** | Smooth motion by generating in-between frames (24 → 48 fps) | [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) |
 | **Audio** | Denoise and/or restore missing high frequencies | [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), [AudioSR](https://github.com/haoheliu/versatile_audio_super_resolution) |
 | **Combine** | Put an audio track onto a video (replace or add as an extra track), no re-encoding of the picture | ffmpeg |
@@ -157,6 +158,11 @@ paths.py             data/model locations
   faster-whisper worker were tested on a Mac, but CUDA, NVENC and the Linux DeepFilterNet binary have
   not been run. Please report anything that fails. If CUDA can't be used by Whisper it falls back to
   the (much slower) CPU and says so in the job log.
+- **SeedVR2 (Upscale tab, engine = SeedVR2) is experimental.** It was wired up but never run end to
+  end by its author. First use installs its dependencies into `./.venv-seedvr2` and downloads the
+  chosen model (2 to 16 GB) into `./models/SEEDVR2`. It wants a lot of GPU memory (3B models: about
+  12 GB or more; 7B: 24 GB or more). Its upstream wrapper is in maintenance mode, so the code is
+  pinned to one commit.
 - Not tested on Intel Macs or Windows.
 
 ## Credits and licenses

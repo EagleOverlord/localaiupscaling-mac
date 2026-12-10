@@ -112,10 +112,10 @@ def audio_info(path):
             "codec": d.get("codec_name", "?"), "duration": float(d.get("duration", 0) or 0)}
 
 
-def run_proc(cmd, cancel, on_line=None, env=None):
+def run_proc(cmd, cancel, on_line=None, env=None, cwd=None):
     """Run a subprocess, streaming output lines; kill it promptly if `cancel` is set."""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                         bufsize=1, env=env)
+                         bufsize=1, env=env, cwd=cwd)
     stop = threading.Event()
 
     def watch():

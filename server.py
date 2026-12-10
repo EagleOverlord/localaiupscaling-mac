@@ -28,6 +28,7 @@ import common
 import esrgan_engine
 import jobs as jobs_mod
 import rife_engine
+import seedvr2_engine
 import subtitle_engine
 import monitor
 import updater
@@ -243,6 +244,13 @@ def options(_=api):
             "models": [{"id": k, "desc": v[3], "ready": esrgan_engine.model_ready(k)}
                        for k, v in esrgan_engine.MODELS.items()],
             "outscales": [2, 3, 4], "tiles": [0, 128, 256, 512], "default_tile": esrgan_engine.default_tile()},
+        "seedvr2": {
+            "ready": seedvr2_engine.is_setup(),
+            "models": [{"id": k, "size": v[1], "ready": seedvr2_engine.model_ready(k)}
+                       for k, v in seedvr2_engine.MODELS.items()],
+            "resolutions": list(seedvr2_engine.RESOLUTIONS), "batches": list(seedvr2_engine.BATCHES),
+            "colors": list(seedvr2_engine.COLORS), "default_model": seedvr2_engine.default_model(),
+            "default_batch": seedvr2_engine.default_batch(), "memory_gb": round(seedvr2_engine.memory_gb())},
         "interpolate": {"ready": rife_engine.is_setup(), "mults": [2, 3, 4], "scales": [1.0, 0.5, 0.25]},
         "audio": {
             "modes": [{"id": v, "label": k} for k, v in audio_engine.MODES.items()],
