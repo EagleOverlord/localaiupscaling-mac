@@ -10,6 +10,7 @@ from pathlib import Path
 
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
+import gpus  # noqa: E402
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
@@ -117,11 +118,7 @@ _cache = {}
 
 
 def get_device():
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    return torch.device("cpu")
+    return gpus.torch_device()
 
 
 def model_ready(name):
@@ -158,8 +155,9 @@ def download_model(name, log=print, cancel=None):
 
 
 def load_model(name, log=print, cancel=None):
-    if name in _cache:
-        return _cache[name]
+    key = (name, gpus.current())              # one copy per GPU
+    if key in _cache:
+        return _cache[key]
     path = download_model(name, log, cancel)
     kind, n = MODELS[name][2]
     net = RRDBNet(num_block=n) if kind == "rrdb" else SRVGGNetCompact(num_conv=n)
@@ -169,8 +167,9 @@ def load_model(name, log=print, cancel=None):
     net.eval().to(get_device())
     for p in net.parameters():
         p.requires_grad_(False)
-    _cache.clear()  # keep only one model in memory
-    _cache[name] = net
+    for k in [k for k in _cache if k[1] == key[1]]:    # keep one model per GPU in memory
+        del _cache[k]
+    _cache[key] = net
     return net
 
 

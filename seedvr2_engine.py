@@ -13,6 +13,7 @@ import sysconfig
 import threading
 from pathlib import Path
 
+import gpus
 import paths
 from audio_engine import run_proc
 from common import Cancelled, deinterlace_filter, find_tool, probe
@@ -78,7 +79,7 @@ def default_model():
 
 
 def _env():
-    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONWARNINGS="ignore")
+    env = gpus.visible_env(dict(os.environ, PYTHONUNBUFFERED="1", PYTHONWARNINGS="ignore"))
     try:                                    # model downloads use urllib; make sure it has CA certificates
         import certifi
         env.setdefault("SSL_CERT_FILE", certifi.where())
@@ -160,6 +161,10 @@ def upscale_video(src, dst, model_label, resolution=1080, batch=None, color="lab
                "--resolution", str(resolution), "--batch_size", str(batch), "--uniform_batch_size",
                "--chunk_size", str(chunk), "--temporal_overlap", "3",
                "--color_correction", color]
+        if gpus.real_cuda() and len(gpus.indices()) > 1:
+            # CUDA_VISIBLE_DEVICES already limits us to this job's GPUs, numbered 0..n-1.
+            cmd += ["--cuda_device", ",".join(str(i) for i in range(len(gpus.indices())))]
+            log(f"Using {len(gpus.indices())} GPUs (the video is split between them).")
         if tenbit:
             cmd.append("--10bit")
         if tiled:

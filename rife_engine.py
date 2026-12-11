@@ -64,22 +64,21 @@ def setup(log=print):
 
 
 # --------------------------------------------------------------------- model
-_model = None
+_models = {}                       # one model per GPU slot
 
 
 def get_device():
-    import torch
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    return torch.device("cpu")
+    import gpus
+    return gpus.torch_device()
 
 
 def load_model():
-    global _model
-    if _model is not None:
-        return _model
+    import torch
+    torch.set_grad_enabled(False)      # per-thread setting; each job runs in its own thread
+    import gpus
+    key = gpus.current()
+    if key in _models:
+        return _models[key]
     if not is_setup():
         raise RuntimeError("Practical-RIFE is not set up yet.")
     import torch
@@ -93,7 +92,7 @@ def load_model():
     m.load_model(str(TRAIN_LOG), -1)
     m.eval()
     m.device()
-    _model = m
+    _models[key] = m
     return m
 
 

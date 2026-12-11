@@ -15,6 +15,7 @@ import threading
 import urllib.request
 from pathlib import Path
 
+import gpus
 import paths
 from common import Cancelled, find_tool, urlopen as _urlopen
 
@@ -181,8 +182,8 @@ def denoise(src_wav, dst_wav, nch, atten_db, tmp, cancel, log):
 
 
 def extend(src_wav, dst_wav, model_key, steps, guidance, cancel, log, progress):
-    env = dict(os.environ, HF_HOME=str(paths.HF_HOME), HF_HUB_DISABLE_PROGRESS_BARS="1", PYTHONWARNINGS="ignore",
-               PYTORCH_ENABLE_MPS_FALLBACK="1")
+    env = gpus.visible_env(dict(os.environ, HF_HOME=str(paths.HF_HOME), HF_HUB_DISABLE_PROGRESS_BARS="1",
+                                PYTHONWARNINGS="ignore", PYTORCH_ENABLE_MPS_FALLBACK="1"))
     errors = []
 
     def on_line(line):

@@ -27,6 +27,10 @@ once, then cached in `./models`).
 - Password login, and file access restricted to a few configured folders.
 - Models live inside the project folder, so it is self-contained.
 - De-interlacing for the Upscale and Frame rate tools (Auto-detect / Always / Never), using ffmpeg's bwdif.
+- Multiple GPUs: with two or more NVIDIA GPUs, each GPU runs its own job at the same time. Pick a
+  GPU per job (or leave it on Automatic), and the queue shows which GPU each job is on. SeedVR2 can
+  also split a single video across all GPUs. A single Real-ESRGAN, RIFE or audio job still uses one
+  GPU; it doesn't get faster with more.
 - In-app updates: when GitHub has newer commits an **Update available** button appears in the header.
   It fast-forwards the git checkout, reinstalls dependencies if they changed, and restarts the server.
   It refuses while jobs are queued or running, and when you have local edits.
@@ -154,6 +158,8 @@ paths.py             data/model locations
   tracks from the source are not carried over.
 - De-interlacing keeps the frame rate (one frame per frame, not per field), and doesn't undo
   3:2 pulldown (telecined film); use Never for that kind of source.
+- **Multi-GPU is untested on real hardware** (simulated with two slots on one Mac GPU: the scheduler,
+  GPU choice, queue display and "all GPUs" ordering were exercised, the CUDA device binding was not).
 - **The CUDA/Linux path was written without access to an NVIDIA machine.** The shared logic and the
   faster-whisper worker were tested on a Mac, but CUDA, NVENC and the Linux DeepFilterNet binary have
   not been run. Please report anything that fails. If CUDA can't be used by Whisper it falls back to

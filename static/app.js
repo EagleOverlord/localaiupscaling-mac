@@ -183,6 +183,13 @@ function renderForm() {
       field("Format", radios("format", [{ value: "srt", label: ".srt" }, { value: "vtt", label: ".vtt" }], "srt")),
       h("div", { class: "field" }, h("label", { class: "check" }, h("input", { type: "checkbox", name: "embed", disabled: !isVideo }), "Also make a copy of the video with subtitles embedded (no re-encode)")));
   }
+  const gl = O.gpus || [];
+  if (gl.length > 1 && ["upscale", "interpolate", "audio", "subtitles"].includes(tool)) {
+    const opts = [{ value: "auto", label: "Automatic (first free GPU)" },
+      ...gl.map(g => ({ value: String(g.index), label: `GPU ${g.index}: ${g.name}` }))];
+    if (tool === "upscale" && state.engine === "seedvr2") opts.push({ value: "all", label: "All GPUs (split the video between them)" });
+    form.append(field("GPU", select("gpu", opts, "auto"), "Jobs on different GPUs run at the same time."));
+  }
   updateAdd();
 }
 
@@ -361,7 +368,8 @@ function observedEta(c, j) {
 function updateCard(c, j) {
   c.el.className = "job st-" + j.status;
   c.title.textContent = j.title;
-  c.badge.textContent = LABEL[j.type] || j.type;
+  const many = (state.opts && state.opts.gpus || []).length > 1;
+  c.badge.textContent = (LABEL[j.type] || j.type) + (many && j.gpus && j.status !== "queued" ? " · GPU " + j.gpus.join("+") : "");
   c.bar.style.width = (j.status === "done" ? 100 : j.progress * 100) + "%";
   let text = STATUS[j.status];
   if (j.status === "running" && j.status_text) text += " · " + j.status_text;
@@ -460,11 +468,11 @@ async function refreshSys() {
   const tip = (s.notes || []).join("\n");
   setStat("cpu", "CPU", s.cpu.pct, `${Math.round(s.cpu.pct)}%`, s.cpu.temp, tip);
   setStat("ram", "RAM", s.ram.pct, `${(s.ram.used / 2 ** 30).toFixed(1)} / ${(s.ram.total / 2 ** 30).toFixed(0)} GB`, null, "");
-  if (s.gpu) {
-    const g = s.gpu;
+  const gl = (s.gpus && s.gpus.length) ? s.gpus : (s.gpu ? [s.gpu] : []);
+  gl.forEach((g, i) => {
     const mem = g.mem_total ? ` · ${(g.mem_used / 2 ** 30).toFixed(1)}/${(g.mem_total / 2 ** 30).toFixed(0)} GB` : "";
-    setStat("gpu", "GPU", g.pct, (g.pct == null ? "–" : Math.round(g.pct) + "%") + mem, g.temp, g.name + (tip ? "\n" + tip : ""));
-  }
+    setStat("gpu" + i, gl.length > 1 ? "GPU " + i : "GPU", g.pct, (g.pct == null ? "–" : Math.round(g.pct) + "%") + mem, g.temp, g.name + (tip ? "\n" + tip : ""));
+  });
 }
 
 // ---------------------------------------------------------------- update

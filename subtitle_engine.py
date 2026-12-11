@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 import audio_engine
+import gpus
 import common
 import paths
 from audio_engine import audio_info, ffmpeg, has_video, run_proc
@@ -214,8 +215,8 @@ def generate(src, dst, model_label, language=None, task="transcribe", prompt="",
             cmd += ["--language", language]
         if prompt.strip():
             cmd += [f"--prompt={prompt.strip()}"]   # "=" form: a hint starting with "-" is safe
-        env = common.cuda_lib_env(dict(os.environ, HF_HOME=str(paths.HF_HOME), PYTHONWARNINGS="ignore",
-                                       PYTHONUNBUFFERED="1"))
+        env = common.cuda_lib_env(gpus.visible_env(dict(
+            os.environ, HF_HOME=str(paths.HF_HOME), PYTHONWARNINGS="ignore", PYTHONUNBUFFERED="1")))
         progress(0.03, "Loading model…")
         rc, tail = run_proc(cmd, cancel, on_line, env)
         if rc != 0 or not raw.exists():

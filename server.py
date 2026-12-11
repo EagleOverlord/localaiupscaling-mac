@@ -26,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 import audio_engine
 import common
 import esrgan_engine
+import gpus
 import jobs as jobs_mod
 import rife_engine
 import seedvr2_engine
@@ -240,6 +241,7 @@ def probe(path: str, _=api):
 @app.get("/api/options")
 def options(_=api):
     return {
+        "gpus": gpus.info(),
         "upscale": {
             "models": [{"id": k, "desc": v[3], "ready": esrgan_engine.model_ready(k)}
                        for k, v in esrgan_engine.MODELS.items()],

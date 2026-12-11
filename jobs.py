@@ -15,6 +15,7 @@ from pathlib import Path
 import paths
 import audio_engine
 import combine_engine
+import gpus
 import common
 import deinterlace_engine
 import esrgan_engine
@@ -46,6 +47,28 @@ def _choice(o, key, allowed, default=None):
 
 def validate(jtype, o, kind):
     """Return a cleaned options dict, or raise OptionError. `kind` is 'video' or 'audio'."""
+    out = _validate(jtype, o, kind)
+    n = gpus.count()
+    g = o.get("gpu", "auto")
+    if g in (None, "", "auto"):
+        g = "auto"
+    elif g == "all":
+        if jtype != "seedvr2":
+            raise OptionError("Only SeedVR2 can use all GPUs for a single job.")
+        if n < 2:
+            g = "auto"
+    else:
+        try:
+            g = int(g)
+        except (TypeError, ValueError):
+            raise OptionError(f"Invalid gpu: {g!r}")
+        if not 0 <= g < n:
+            raise OptionError(f"This machine has no GPU {g}.")
+    out["gpu"] = g
+    return out
+
+
+def _validate(jtype, o, kind):
     if jtype not in TYPES:
         raise OptionError(f"Unknown job type: {jtype!r}")
     if jtype in ("upscale", "seedvr2", "interpolate", "deinterlace", "combine") and kind != "video":
@@ -201,10 +224,11 @@ class JobManager:
         self.lock = threading.RLock()
         self.jobs = {}                    # id -> dict (insertion ordered)
         self.cancels = {}                 # id -> Event (running/queued only)
-        self.q = queue.Queue()
+        self.cond = threading.Condition(self.lock)
+        self.busy = [None] * gpus.count()   # job id running on each GPU slot
         self._last_save = 0.0
         self._load()
-        threading.Thread(target=self._loop, daemon=True, name="job-worker").start()
+        threading.Thread(target=self._dispatch, daemon=True, name="job-dispatcher").start()
 
     # -- persistence
     def _load(self):
@@ -251,7 +275,8 @@ class JobManager:
             self.jobs[jid] = job
             self.cancels[jid] = threading.Event()
         self._save(force=True)
-        self.q.put(jid)
+        with self.cond:
+            self.cond.notify_all()
         return self.view(job)
 
     @staticmethod
@@ -292,6 +317,8 @@ class JobManager:
             ev.set()
             if job["status"] == "queued":
                 job.update(status="cancelled", status_text="Cancelled", finished=time.time())
+                self.cancels.pop(jid, None)
+                self.cond.notify_all()
         self._save(force=True)
         return True
 
@@ -314,33 +341,63 @@ class JobManager:
                 total += f.stat().st_size
         return total
 
-    # -- worker
-    def _loop(self):
-        while True:
-            jid = self.q.get()
-            with self.lock:
-                job = self.jobs.get(jid)
-                ev = self.cancels.get(jid)
-                if not job or job["status"] != "queued":
-                    self.cancels.pop(jid, None)
-                    continue
-                job.update(status="running", started=time.time(), status_text="Starting…")
-            self._save(force=True)
-            outdir = OUTPUTS / jid
-            outdir.mkdir(parents=True, exist_ok=True)
-            ctx = Ctx(job, self, ev, outdir)
-            try:
+    # -- scheduling: one job per GPU slot, so jobs on different GPUs run side by side
+    def _pick_slots(self, job):
+        """GPU slot(s) this queued job could take right now, or None."""
+        free = [i for i, b in enumerate(self.busy) if b is None]
+        g = job["options"].get("gpu", "auto")
+        if g == "auto":
+            return free[:1] or None
+        if g == "all":
+            return list(range(len(self.busy))) if len(free) == len(self.busy) else None
+        return [g] if g < len(self.busy) and self.busy[g] is None else None
+
+    def _dispatch(self):
+        with self.cond:
+            while True:
+                started = False
+                for job in list(self.jobs.values()):
+                    if job["status"] != "queued":
+                        continue
+                    slots = self._pick_slots(job)
+                    if slots is None:
+                        if job["options"].get("gpu") == "all":
+                            break               # don't let later jobs starve an all-GPU job
+                        continue
+                    for i in slots:
+                        self.busy[i] = job["id"]
+                    job.update(status="running", started=time.time(), status_text="Starting…", gpus=slots)
+                    threading.Thread(target=self._run_job, args=(job, slots), daemon=True,
+                                     name=f"job-{job['id']}").start()
+                    started = True
+                if not started:
+                    self.cond.wait(timeout=2)
+
+    def _run_job(self, job, slots):
+        jid = job["id"]
+        ev = self.cancels.get(jid) or threading.Event()
+        self._save(force=True)
+        outdir = OUTPUTS / jid
+        outdir.mkdir(parents=True, exist_ok=True)
+        ctx = Ctx(job, self, ev, outdir)
+        try:
+            with gpus.bind(slots):
                 RUNNERS[job["type"]](Path(job["src"]), job["options"], ctx)
-                files = [{"name": f.name, "size": f.stat().st_size}
-                         for f in sorted(outdir.iterdir()) if f.is_file()]
-                self._update(job, status="done", progress=1.0, status_text="Done", outputs=files)
-            except common.Cancelled:
-                shutil.rmtree(outdir, ignore_errors=True)
-                self._update(job, status="cancelled", status_text="Cancelled")
-            except Exception as e:  # noqa: BLE001 - surface any engine failure to the UI
-                self._log(job, f"ERROR: {e}")
-                self._update(job, status="error", error=str(e), status_text="Failed")
-            finally:
-                self._update(job, finished=time.time())
-                self.cancels.pop(jid, None)
-                self._save(force=True)
+            files = [{"name": f.name, "size": f.stat().st_size}
+                     for f in sorted(outdir.iterdir()) if f.is_file()]
+            self._update(job, status="done", progress=1.0, status_text="Done", outputs=files)
+        except common.Cancelled:
+            shutil.rmtree(outdir, ignore_errors=True)
+            self._update(job, status="cancelled", status_text="Cancelled")
+        except Exception as e:  # noqa: BLE001 - surface any engine failure to the UI
+            self._log(job, f"ERROR: {e}")
+            self._update(job, status="error", error=str(e), status_text="Failed")
+        finally:
+            self._update(job, finished=time.time())
+            self.cancels.pop(jid, None)
+            self._save(force=True)
+            with self.cond:
+                for i in slots:
+                    if self.busy[i] == jid:
+                        self.busy[i] = None
+                self.cond.notify_all()

@@ -77,24 +77,27 @@ def _linux_cpu_temp():
 
 
 def _nvidia():
+    """One dict per NVIDIA GPU (empty list when there is no nvidia-smi)."""
     if not shutil.which("nvidia-smi"):
-        return None
+        return []
     out = _run(["nvidia-smi", "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total",
                 "--format=csv,noheader,nounits"])
-    line = out.strip().splitlines()[0] if out.strip() else ""
-    parts = [p.strip() for p in line.split(",")]
-    if len(parts) < 5:
-        return None
 
     def num(s):
         try:
             return float(s)
         except ValueError:
             return None
-    mu, mt = num(parts[3]), num(parts[4])
-    return {"name": parts[0], "pct": num(parts[1]), "temp": num(parts[2]),
-            "mem_used": mu * 2**20 if mu is not None else None,
-            "mem_total": mt * 2**20 if mt is not None else None}
+    gpus = []
+    for line in out.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 5:
+            continue
+        mu, mt = num(parts[3]), num(parts[4])
+        gpus.append({"name": parts[0], "pct": num(parts[1]), "temp": num(parts[2]),
+                     "mem_used": mu * 2**20 if mu is not None else None,
+                     "mem_total": mt * 2**20 if mt is not None else None})
+    return gpus
 
 
 # ------------------------------------------------------------------ sampling
@@ -105,6 +108,7 @@ def _sample():
             "gpu": None, "notes": []}
     if sys.platform == "darwin":
         snap["gpu"] = _mac_gpu()
+        snap["gpus"] = [snap["gpu"]]
         cpu_t, gpu_t = _mac_temps()
         snap["cpu"]["temp"] = cpu_t
         snap["gpu"]["temp"] = gpu_t
@@ -112,7 +116,8 @@ def _sample():
             snap["notes"].append("Temperatures need macmon: brew install macmon")
     else:
         snap["cpu"]["temp"] = _linux_cpu_temp()
-        snap["gpu"] = _nvidia()
+        snap["gpus"] = _nvidia()
+        snap["gpu"] = snap["gpus"][0] if snap["gpus"] else None
     snap["time"] = time.time()
     return snap
 
