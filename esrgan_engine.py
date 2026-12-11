@@ -180,7 +180,12 @@ def load_model(name, log=print, cancel=None):
     sd = torch.load(path, map_location="cpu", weights_only=True)
     sd = sd.get("params_ema", sd.get("params", sd))
     net.load_state_dict(sd, strict=True)
-    net.eval().to(get_device())
+    dev = get_device()
+    dt = _dtype(dev)
+    net.eval().to(dev, dtype=dt)
+    if dev.type == "cuda":
+        net.to(memory_format=torch.channels_last)    # lets the tensor cores do more of the work
+    net.dt = dt
     for p in net.parameters():
         p.requires_grad_(False)
     for k in [k for k in _cache if k[1] == key[1]]:    # keep one model per GPU in memory
@@ -194,8 +199,11 @@ if torch.cuda.is_available():
 
 
 def default_tile():
-    """Bigger tiles keep a big GPU busier; 256 is the safe choice everywhere else."""
+    """Bigger tiles keep a big GPU busier and waste less on overlap; 256 is the safe choice elsewhere."""
     try:
+        if get_device().type == "mps" and os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >= 30 * 2**30:
+            return 512
+
         if torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory >= 10 * 2**30:
             return 512
     except Exception:
@@ -203,18 +211,27 @@ def default_tile():
     return 256
 
 
-def _amp(device):
-    """fp16 autocast on CUDA (about 2x faster); set ENHANCER_FP32=1 to turn it off."""
-    import contextlib
-    if device.type == "cuda" and not os.environ.get("ENHANCER_FP32"):
-        return torch.autocast("cuda", dtype=torch.float16)
-    return contextlib.nullcontext()
+def _dtype(device):
+    """Run the whole model in fp16 on GPUs (converted once, not per tile); ENHANCER_FP32=1 turns it off."""
+    if device.type in ("cuda", "mps") and not os.environ.get("ENHANCER_FP32"):
+        return torch.float16
+    return torch.float32
 
 
 @torch.no_grad()
 def upscale_tensor(net, img, tile=256, pad=16):
-    with _amp(img.device):
-        return _upscale_tensor(net, img, tile, pad).float()
+    img = img.to(getattr(net, "dt", torch.float32))
+    if img.device.type == "cuda":
+        img = img.contiguous(memory_format=torch.channels_last)
+    return _upscale_tensor(net, img, tile, pad).float()
+
+
+def _spans(n, tile):
+    """Split n pixels into equal-sized chunks no bigger than `tile` (no thin leftover strip at the end)."""
+    k = -(-n // tile)
+    size = -(-n // k)
+    size += size % 2                                  # keep tile edges on even pixels
+    return [(a, min(a + size, n)) for a in range(0, n, size)]
 
 
 def _upscale_tensor(net, img, tile, pad):
@@ -223,15 +240,15 @@ def _upscale_tensor(net, img, tile, pad):
     _, _, h, w = img.shape
     if tile <= 0 or (h <= tile and w <= tile):
         return net(img)
-    out = torch.zeros(1, 3, h * s, w * s, device=img.device)
-    for y in range(0, h, tile):
-        for x in range(0, w, tile):
-            y0, y1 = max(y - pad, 0), min(y + tile + pad, h)
-            x0, x1 = max(x - pad, 0), min(x + tile + pad, w)
+    out = torch.zeros(1, 3, h * s, w * s, device=img.device, dtype=img.dtype)
+    for y, ye in _spans(h, tile):
+        for x, xe in _spans(w, tile):
+            y0, y1 = max(y - pad, 0), min(ye + pad, h)
+            x0, x1 = max(x - pad, 0), min(xe + pad, w)
             o = net(img[:, :, y0:y1, x0:x1])
             ty, tx = (y - y0) * s, (x - x0) * s
-            th, tw = min(tile, h - y) * s, min(tile, w - x) * s
-            out[:, :, y * s:y * s + th, x * s:x * s + tw] = o[:, :, ty:ty + th, tx:tx + tw]
+            th, tw = (ye - y) * s, (xe - x) * s
+            out[:, :, y * s:ye * s, x * s:xe * s] = o[:, :, ty:ty + th, tx:tx + tw]
     return out
 
 
@@ -258,6 +275,14 @@ def upscale_video(src, dst, model_name, outscale=4.0, tile=256, quality="high",
     ok = False
     try:
         done = 0
+        pending = None                  # previous frame's result, still on the GPU
+
+        def flush(res):
+            nonlocal done
+            aw.write(res.cpu().numpy())             # waits for that frame only; the next one is already queued
+            done += 1
+            progress(done, total)
+
         while True:
             if cancel.is_set():
                 raise Cancelled()
@@ -269,10 +294,12 @@ def upscale_video(src, dst, model_name, outscale=4.0, tile=256, quality="high",
             if out.shape[-2:] != (oh, ow):
                 out = F.interpolate(out, size=(oh, ow), mode="bicubic", align_corners=False,
                                     antialias=True)
-            out = (out[0].clamp(0, 1) * 255.0).round().byte().permute(1, 2, 0).contiguous()
-            aw.write(out.cpu().numpy().tobytes())
-            done += 1
-            progress(done, total)
+            res = (out[0].clamp(0, 1) * 255.0).round().byte().permute(1, 2, 0).contiguous()
+            if pending is not None:
+                flush(pending)
+            pending = res
+        if pending is not None:
+            flush(pending)
         if done == 0:
             raise RuntimeError("Could not read any frames from the input video.")
         aw.close()                      # flush queued frames; raises if the encoder failed

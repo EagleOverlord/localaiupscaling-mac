@@ -137,7 +137,7 @@ def interpolate_video(src, dst, multiplier=2, scale=1.0, quality="high",
     aw = AsyncWriter(writer, depth=12)
 
     def write(frame):
-        aw.write(frame.tobytes())
+        aw.write(frame)
 
     ok = False
     try:

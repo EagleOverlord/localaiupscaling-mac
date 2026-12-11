@@ -148,10 +148,14 @@ def open_reader(src, w, h, vf=None):
     size = w * h * 3
 
     def read_frame():
-        buf = proc.stdout.read(size)
-        if len(buf) < size:
-            return None
-        return np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 3).copy()
+        arr = np.empty((h, w, 3), dtype=np.uint8)       # read straight into the array: one copy, not two
+        view, got = memoryview(arr).cast("B"), 0
+        while got < size:
+            n = proc.stdout.readinto(view[got:])
+            if not n:
+                return None
+            got += n
+        return arr
 
     return proc, read_frame
 

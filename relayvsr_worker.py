@@ -75,7 +75,7 @@ def main():
                 if proc is None:                   # first frame tells us the real output size
                     proc = start_ffmpeg(a, w, h, fps)
                 try:
-                    proc.stdin.write(frame.tobytes())
+                    proc.stdin.write(frame)
                 except (BrokenPipeError, OSError):
                     proc.wait()
                     raise RuntimeError("The video encoder stopped unexpectedly (ffmpeg exit code "
