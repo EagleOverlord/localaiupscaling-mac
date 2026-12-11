@@ -31,6 +31,7 @@ import jobs as jobs_mod
 import relayvsr_engine
 import rife_engine
 import seedvr2_engine
+import shader_engine
 import subtitle_engine
 import model_manager
 import monitor
@@ -251,6 +252,9 @@ def options(_=api):
         "relayvsr": {"supported": relayvsr_engine.supported(), "ready": relayvsr_engine.is_setup(),
                      "models_ready": relayvsr_engine.models_ready(), "windows": list(relayvsr_engine.WINDOWS),
                      "targets": list(relayvsr_engine.TARGETS)},
+        "shaders": {**{k: v for k, v in shader_engine.status().items() if k != "ffmpeg"},
+                    "presets": [{"id": k, "desc": v[1]} for k, v in shader_engine.PRESETS.items()],
+                    "outscales": list(shader_engine.OUTSCALES), "scalers": list(shader_engine.SCALERS)},
         "seedvr2": {
             "ready": seedvr2_engine.is_setup(),
             "models": [{"id": k, "size": v[1], "ready": seedvr2_engine.model_ready(k)}

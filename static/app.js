@@ -54,7 +54,7 @@ const TOOLS = {
   audio: { label: "Audio", needs: "any", desc: "Denoise and/or restore high frequencies. Bandwidth extension is slow (about 2–8× real time)." },
   subtitles: { label: "Subtitles", needs: "any", desc: "Generate .srt/.vtt subtitles with Whisper, optionally embedded into a copy of the video." },
 };
-const state = { tool: store.get("tool") in TOOLS ? store.get("tool") : "upscale", engine: ["seedvr2", "relayvsr"].includes(store.get("engine")) ? store.get("engine") : "esrgan", file: null, audioFile: null, opts: null, uploading: false };
+const state = { tool: store.get("tool") in TOOLS ? store.get("tool") : "upscale", engine: ["seedvr2", "relayvsr", "shaders"].includes(store.get("engine")) ? store.get("engine") : "esrgan", file: null, audioFile: null, opts: null, uploading: false };
 
 // ---------------------------------------------------------------- login
 function showLogin() { $("#login").hidden = false; setTimeout(() => $("#pw").focus(), 50); }
@@ -103,11 +103,13 @@ function renderForm() {
   const tool = state.tool;
   const rv = O.relayvsr && O.relayvsr.supported;
   if (tool === "upscale" && state.engine === "relayvsr" && !rv) state.engine = "esrgan";
+  if (tool === "upscale" && state.engine === "shaders" && !O.shaders) state.engine = "esrgan";
   if (tool === "upscale") {
     const engines = [
       { value: "esrgan", label: "Real-ESRGAN (fast, dependable)" },
       { value: "seedvr2", label: "SeedVR2 (AI restoration, slow, needs lots of GPU memory)" }];
     if (rv) engines.push({ value: "relayvsr", label: "RelayVSR (4× only, NVIDIA GPU, ~10 GB model)" });
+    if (O.shaders) engines.push({ value: "shaders", label: "GLSL shaders (Anime4K, FSRCNNX; very fast)" + (O.shaders.supported ? "" : " – needs setup") });
     form.append(field("Engine", select("engine", engines, state.engine)));
     form.elements.engine.addEventListener("change", e => {
       state.engine = e.target.value; store.set("engine", state.engine); renderForm();
@@ -127,6 +129,20 @@ function renderForm() {
       if (form.elements.outscale) form.elements.outscale.value = native;
       updateSizeNote();
     });
+    form.addEventListener("change", updateSizeNote); updateSizeNote();
+  } else if (tool === "upscale" && state.engine === "shaders") {
+    const o = O.shaders;
+    if (!o.supported) form.append(h("div", { class: "notice" }, o.reason + " ",
+      h("button", { type: "button", class: "primary", onclick: async () => {
+        try { await post("/models/ffmpeg-placebo/download"); toast("Installing… watch progress in Models."); $("#modelsBtn").click(); } catch (e) { toast(e.message); }
+      } }, "Install it now")));
+    form.append(
+      field("Shader", select("preset", o.presets.map(p => ({ value: p.id, label: p.id })), o.presets[0].id), "Anime4K is for anime and cartoons; FSRCNNX is for real footage. The shaders download on first use (a few MB)."),
+      field("Output scale", radios("outscale", o.outscales.map(v => ({ value: v, label: v + "×" })), 2), "The shaders double the size; other scales are finished by the scaler below."),
+      field("Final scaler", select("scaler", o.scalers.map(v => ({ value: v, label: v })), "ewa_lanczos"), "Used for any scaling the shader doesn't do itself."),
+      field("De-interlace", select("deinterlace", [{ value: "auto", label: "Auto-detect" }, { value: "always", label: "Always" }, { value: "never", label: "Never" }], "auto"), "For broadcast/DVD footage with combing on motion."),
+      field("Output quality", select("quality", q, "high")),
+      h("div", { class: "notice", id: "sizeNote", hidden: true }));
     form.addEventListener("change", updateSizeNote); updateSizeNote();
   } else if (tool === "upscale" && state.engine === "relayvsr") {
     const o = O.relayvsr;
@@ -259,7 +275,8 @@ function readForm() {
 function updateAdd() {
   const f = state.file, need = TOOLS[state.tool].needs;
   const ok = f && !state.uploading && (need === "any" || f.kind === "video") &&
-    (state.tool !== "combine" || (state.audioFile && state.audioFile.audio));
+    (state.tool !== "combine" || (state.audioFile && state.audioFile.audio)) &&
+    !(state.tool === "upscale" && state.engine === "shaders" && state.opts && state.opts.shaders && !state.opts.shaders.supported);
   $("#addBtn").disabled = !ok;
   $("#addBtn").title = f && !ok && !state.uploading ? "This tool needs a video file" : "";
 }
@@ -379,7 +396,7 @@ $("#addBtn").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- queue
 const cards = new Map(); const openLogs = new Set();
-const LABEL = { upscale: "Upscale", seedvr2: "SeedVR2", relayvsr: "RelayVSR", interpolate: "Frame rate", deinterlace: "De-interlace", combine: "Combine", audio: "Audio", subtitles: "Subtitles" };
+const LABEL = { upscale: "Upscale", seedvr2: "SeedVR2", relayvsr: "RelayVSR", shaders: "Shaders", interpolate: "Frame rate", deinterlace: "De-interlace", combine: "Combine", audio: "Audio", subtitles: "Subtitles" };
 const STATUS = { queued: "Queued", running: "Running", done: "Done", error: "Failed", cancelled: "Cancelled" };
 
 function makeCard(j) {
@@ -522,14 +539,14 @@ async function loadModels() {
   for (const m of d.models) {
     if (m.group !== group) { group = m.group; list.append(h("h3", {}, group)); }
     const sub = m.error ? h("div", { class: "sub err" }, "Failed: " + m.error)
-      : h("div", { class: "sub" }, m.downloading ? "Downloading… " + fmtBytes(m.bytes) + " so far" : m.note);
+      : h("div", { class: "sub" }, m.downloading ? (m.bytes ? "Downloading… " + fmtBytes(m.bytes) + " so far" : "Working… this can take several minutes") : m.note);
     let btn = null;
     if (m.downloading) btn = h("button", { type: "button", disabled: true }, "Downloading…");
-    else if (m.installed) btn = h("button", { type: "button", onclick: () => deleteModel(m) }, "Delete");
+    else if (m.installed && m.can_delete) btn = h("button", { type: "button", onclick: () => deleteModel(m) }, "Delete");
     else if (m.can_download) btn = h("button", { type: "button", class: "primary", onclick: () => downloadModel(m) }, "Download");
     list.append(h("div", { class: "mrow" + (m.installed ? "" : " off") },
       h("div", { class: "info" }, h("div", { class: "nm" }, m.label), sub),
-      h("span", { class: "sz" }, m.installed || m.bytes ? fmtBytes(m.bytes) : "Not installed"),
+      h("span", { class: "sz" }, m.installed || m.bytes ? (m.bytes ? fmtBytes(m.bytes) : "Installed") : "Not installed"),
       btn || h("span", { class: "sz" }, "")));
   }
   try {

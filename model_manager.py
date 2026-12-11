@@ -14,6 +14,7 @@ import paths
 import relayvsr_engine
 import rife_engine
 import seedvr2_engine
+import shader_engine
 import subtitle_engine
 
 HERE = paths.HERE
@@ -87,6 +88,16 @@ def _entries():
         [seedvr2_engine.REPO_DIR, seedvr2_engine.VENV], seedvr2_engine.is_setup(),
         lambda log, cancel: seedvr2_engine.setup(log, cancel))
 
+    add("ffmpeg-placebo", "Upscale: GLSL shaders", "ffmpeg with libplacebo (runs the shaders)",
+        "Installed with Homebrew on a Mac (ffmpeg-full, keg-only; your normal ffmpeg is untouched), or apt on Linux if the server is root.",
+        [], shader_engine.supported(), lambda log, cancel: shader_engine.install(log, cancel))
+    def get_shaders(log, cancel):
+        for label in shader_engine.PRESETS:
+            shader_engine.build_shader(label, log)
+
+    add("shaders", "Upscale: GLSL shaders", "Anime4K and FSRCNNX shaders (all presets)", "About 3 MB. Needs an ffmpeg with libplacebo to run.",
+        [shader_engine.SHADER_DIR], all(shader_engine.shader_files_ready(k) for k in shader_engine.PRESETS), get_shaders)
+
     if relayvsr_engine.supported() or relayvsr_engine.MODEL_DIR.exists() or relayvsr_engine.VENV.exists():
         add("relayvsr:models", "Upscale: RelayVSR", "RelayVSR models", "About 10 GB.",
             [relayvsr_engine.MODEL_DIR], relayvsr_engine.models_ready(),
@@ -126,7 +137,8 @@ def listing():
         size = sum(_size(p) for p in e["paths"])
         rows.append({"id": e["id"], "group": e["group"], "label": e["label"], "note": e["note"],
                      "installed": e["installed"], "bytes": size, "downloading": running,
-                     "error": st.get("error"), "can_download": e["download"] is not None})
+                     "error": st.get("error"), "can_download": e["download"] is not None,
+                     "can_delete": bool(e["paths"])})
     total = sum(r["bytes"] for r in rows)
     free = shutil.disk_usage(paths.MODELS_DIR if paths.MODELS_DIR.exists() else HERE).free
     return {"models": rows, "total_bytes": total, "free_bytes": free}

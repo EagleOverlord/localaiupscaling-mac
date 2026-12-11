@@ -22,6 +22,7 @@ import esrgan_engine
 import relayvsr_engine
 import rife_engine
 import seedvr2_engine
+import shader_engine
 import subtitle_engine
 
 DATA = paths.DATA_DIR
@@ -32,7 +33,7 @@ for d in (UPLOADS, OUTPUTS):
     d.mkdir(parents=True, exist_ok=True)
 
 MAX_LOG_LINES = 400
-TYPES = ("upscale", "seedvr2", "relayvsr", "interpolate", "deinterlace", "combine", "audio", "subtitles")
+TYPES = ("upscale", "seedvr2", "relayvsr", "shaders", "interpolate", "deinterlace", "combine", "audio", "subtitles")
 
 
 class OptionError(ValueError):
@@ -72,13 +73,21 @@ def validate(jtype, o, kind):
 def _validate(jtype, o, kind):
     if jtype not in TYPES:
         raise OptionError(f"Unknown job type: {jtype!r}")
-    if jtype in ("upscale", "seedvr2", "relayvsr", "interpolate", "deinterlace", "combine") and kind != "video":
+    if jtype in ("upscale", "seedvr2", "relayvsr", "shaders", "interpolate", "deinterlace", "combine") and kind != "video":
         raise OptionError("This tool needs a video file.")
     q = _choice(o, "quality", ("fast", "high", "max"), "high")
     if jtype == "upscale":
         return {"model": _choice(o, "model", list(esrgan_engine.MODELS)),
                 "outscale": int(_choice(o, "outscale", (2, 3, 4), 4)),
                 "tile": int(_choice(o, "tile", (0, 128, 256, 512), 256)), "quality": q,
+                "deinterlace": _choice(o, "deinterlace", common.DEINTERLACE_MODES, "auto")}
+    if jtype == "shaders":
+        st = shader_engine.status()
+        if not st["supported"]:
+            raise OptionError(st["reason"])
+        return {"preset": _choice(o, "preset", list(shader_engine.PRESETS)),
+                "outscale": int(_choice(o, "outscale", shader_engine.OUTSCALES, 2)),
+                "scaler": _choice(o, "scaler", shader_engine.SCALERS, "ewa_lanczos"), "quality": q,
                 "deinterlace": _choice(o, "deinterlace", common.DEINTERLACE_MODES, "auto")}
     if jtype == "relayvsr":
         if not relayvsr_engine.supported():
@@ -173,6 +182,15 @@ def run_relayvsr(src, o, ctx):
                                   progress=ctx.progress, log=ctx.log, cancel=ctx.cancel)
 
 
+def run_shaders(src, o, ctx):
+    dst = ctx.outdir / f"{src.stem}_shaders.mp4"
+    ctx.progress(0, "Starting…")
+    shader_engine.upscale_video(
+        src, dst, o["preset"], o["outscale"], o["scaler"], o["quality"], o["deinterlace"],
+        progress=lambda d, t: ctx.progress(d / t if t else 0, f"{int(100 * d / t) if t else 0}%"),
+        log=ctx.log, cancel=ctx.cancel)
+
+
 def run_seedvr2(src, o, ctx):
     dst = ctx.outdir / f"{src.stem}_seedvr2.mp4"
     if not seedvr2_engine.is_setup():
@@ -233,7 +251,7 @@ def run_subtitles(src, o, ctx):
                              progress=ctx.progress, log=ctx.log, cancel=ctx.cancel)
 
 
-RUNNERS = {"upscale": run_upscale, "seedvr2": run_seedvr2, "relayvsr": run_relayvsr, "interpolate": run_interpolate, "deinterlace": run_deinterlace, "combine": run_combine,
+RUNNERS = {"upscale": run_upscale, "seedvr2": run_seedvr2, "relayvsr": run_relayvsr, "shaders": run_shaders, "interpolate": run_interpolate, "deinterlace": run_deinterlace, "combine": run_combine,
            "audio": run_audio, "subtitles": run_subtitles}
 
 
