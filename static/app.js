@@ -116,7 +116,7 @@ function renderForm() {
   if (tool === "upscale" && state.engine === "esrgan") {
     const o = O.upscale;
     form.append(
-      field("Model", select("model", o.models.map(m => ({ value: m.id, label: m.id + note(m.ready) })), o.models[0].id), "General = best quality, slowest. Anime video = fastest."),
+      field("Model", select("model", o.models.map(m => ({ value: m.id, label: m.id + note(m.ready) })), o.models[0].id), "General = best quality, slowest. General compact = real footage, much faster. Anime video = fastest."),
       field("Output scale", radios("outscale", o.outscales.map(v => ({ value: v, label: v + "×" })), 4), "Models upscale 4×; 2× and 3× are resized down afterwards."),
       field("Tile size", select("tile", o.tiles.map(v => ({ value: v, label: v ? String(v) : "Whole frame" })), o.default_tile ?? 256), "Smaller tiles use less memory."),
       field("De-interlace", select("deinterlace", [{ value: "auto", label: "Auto-detect" }, { value: "always", label: "Always" }, { value: "never", label: "Never" }], "auto"), "For broadcast/DVD footage with combing on motion. Auto checks a sample of frames."),

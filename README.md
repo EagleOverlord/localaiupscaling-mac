@@ -121,6 +121,7 @@ GPU is generally several times faster than this for every tool:
 | Upscale, General (`RealESRGAN_x4plus`) | 2.9 s |
 | Upscale, Anime 6B | 1.0 s |
 | Upscale, Anime video (`animevideov3`) | 0.10 s |
+| Upscale, General compact (`realesr-general-x4v3`) | 0.09 s (480p→1080p frame, M1 Max) |
 | Frame rate, RIFE (model only) | 0.024 s |
 | Subtitles, Whisper large-v3-turbo | about 10× real time (rough, on synthetic speech) |
 | Audio extension, AudioSR | about 4× slower than real time at 50 steps |

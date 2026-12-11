@@ -36,6 +36,9 @@ MODELS = {
     "Anime video (animevideov3)": (
         "realesr-animevideov3.pth", BASE + "v0.2.5.0/realesr-animevideov3.pth", ("compact", 16),
         "Anime video, very fast, small model."),
+    "General compact (realesr-general-x4v3)": (
+        "realesr-general-x4v3.pth", BASE + "v0.2.5.0/realesr-general-x4v3.pth", ("compact", 32),
+        "Real-life footage, much faster than General, a bit less detailed. Good for noisy or compressed video."),
 }
 
 
