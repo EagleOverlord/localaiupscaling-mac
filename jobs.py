@@ -19,6 +19,7 @@ import gpus
 import common
 import deinterlace_engine
 import esrgan_engine
+import relayvsr_engine
 import rife_engine
 import seedvr2_engine
 import subtitle_engine
@@ -31,7 +32,7 @@ for d in (UPLOADS, OUTPUTS):
     d.mkdir(parents=True, exist_ok=True)
 
 MAX_LOG_LINES = 400
-TYPES = ("upscale", "seedvr2", "interpolate", "deinterlace", "combine", "audio", "subtitles")
+TYPES = ("upscale", "seedvr2", "relayvsr", "interpolate", "deinterlace", "combine", "audio", "subtitles")
 
 
 class OptionError(ValueError):
@@ -71,13 +72,19 @@ def validate(jtype, o, kind):
 def _validate(jtype, o, kind):
     if jtype not in TYPES:
         raise OptionError(f"Unknown job type: {jtype!r}")
-    if jtype in ("upscale", "seedvr2", "interpolate", "deinterlace", "combine") and kind != "video":
+    if jtype in ("upscale", "seedvr2", "relayvsr", "interpolate", "deinterlace", "combine") and kind != "video":
         raise OptionError("This tool needs a video file.")
     q = _choice(o, "quality", ("fast", "high", "max"), "high")
     if jtype == "upscale":
         return {"model": _choice(o, "model", list(esrgan_engine.MODELS)),
                 "outscale": int(_choice(o, "outscale", (2, 3, 4), 4)),
                 "tile": int(_choice(o, "tile", (0, 128, 256, 512), 256)), "quality": q,
+                "deinterlace": _choice(o, "deinterlace", common.DEINTERLACE_MODES, "auto")}
+    if jtype == "relayvsr":
+        if not relayvsr_engine.supported():
+            raise OptionError("RelayVSR needs Linux with an NVIDIA GPU.")
+        return {"window": int(_choice(o, "window", relayvsr_engine.WINDOWS, 16)),
+                "target": int(_choice(o, "target", relayvsr_engine.TARGETS, 1080)), "quality": q,
                 "deinterlace": _choice(o, "deinterlace", common.DEINTERLACE_MODES, "auto")}
     if jtype == "seedvr2":
         b = o.get("batch")
@@ -154,6 +161,18 @@ def run_upscale(src, o, ctx):
                                 deinterlace=o["deinterlace"])
 
 
+def run_relayvsr(src, o, ctx):
+    dst = ctx.outdir / f"{src.stem}_relayvsr.mp4"
+    if not relayvsr_engine.is_setup():
+        ctx.progress(0, "Setting up RelayVSR…")
+        relayvsr_engine.setup(log=ctx.log, cancel=ctx.cancel)
+    if not relayvsr_engine.models_ready():
+        ctx.progress(0, "Downloading RelayVSR models…")
+        relayvsr_engine.download_models(log=ctx.log, cancel=ctx.cancel)
+    relayvsr_engine.upscale_video(src, dst, o["window"], o["target"], o["quality"], o["deinterlace"],
+                                  progress=ctx.progress, log=ctx.log, cancel=ctx.cancel)
+
+
 def run_seedvr2(src, o, ctx):
     dst = ctx.outdir / f"{src.stem}_seedvr2.mp4"
     if not seedvr2_engine.is_setup():
@@ -214,7 +233,7 @@ def run_subtitles(src, o, ctx):
                              progress=ctx.progress, log=ctx.log, cancel=ctx.cancel)
 
 
-RUNNERS = {"upscale": run_upscale, "seedvr2": run_seedvr2, "interpolate": run_interpolate, "deinterlace": run_deinterlace, "combine": run_combine,
+RUNNERS = {"upscale": run_upscale, "seedvr2": run_seedvr2, "relayvsr": run_relayvsr, "interpolate": run_interpolate, "deinterlace": run_deinterlace, "combine": run_combine,
            "audio": run_audio, "subtitles": run_subtitles}
 
 

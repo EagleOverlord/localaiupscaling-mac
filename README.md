@@ -8,6 +8,7 @@ Upload files and manage jobs from any browser.
 |---|---|---|
 | **Upscale** | Increase resolution 2×–4× | [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) |
 | | *SeedVR2 engine* | Heavy AI restoration that rebuilds detail (experimental, see limitations) | [SeedVR2](https://github.com/ByteDance-Seed/SeedVR) via [numz's standalone CLI](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler) |
+| | *RelayVSR engine* | Large-small model 4× video super-resolution (Linux + NVIDIA only; experimental) | [RelayVSR](https://github.com/kopperx/RelayVSR) |
 | **Frame rate** | Smooth motion by generating in-between frames (24 → 48 fps) | [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) |
 | **Audio** | Denoise and/or restore missing high frequencies | [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), [AudioSR](https://github.com/haoheliu/versatile_audio_super_resolution) |
 | **Combine** | Put an audio track onto a video (replace or add as an extra track), no re-encoding of the picture | ffmpeg |
@@ -169,6 +170,11 @@ paths.py             data/model locations
   chosen model (2 to 16 GB) into `./models/SEEDVR2`. It wants a lot of GPU memory (3B models: about
   12 GB or more; 7B: 24 GB or more). Its upstream wrapper is in maintenance mode, so the code is
   pinned to one commit.
+- **RelayVSR (Upscale tab, engine = RelayVSR) is experimental and Linux + NVIDIA only.** It always
+  upscales exactly 4× (the result can be scaled down afterwards), so it suits small sources. First use
+  builds its own environment in `./.venv-relayvsr` (PyTorch 2.10 for CUDA 12.8, about 3 GB, installed
+  with `uv`) and downloads about 10 GB of models into `./models/RelayVSR`. The job wiring, progress,
+  encoding, audio and downscaling were tested against a stand-in model; the real model was not run.
 - Not tested on Intel Macs or Windows.
 
 ## Credits and licenses

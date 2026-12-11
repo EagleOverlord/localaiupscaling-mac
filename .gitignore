@@ -17,3 +17,5 @@ logs/
 *.part
 SeedVR2/
 .venv-seedvr2/
+RelayVSR/
+.venv-relayvsr/

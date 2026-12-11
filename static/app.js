@@ -54,7 +54,7 @@ const TOOLS = {
   audio: { label: "Audio", needs: "any", desc: "Denoise and/or restore high frequencies. Bandwidth extension is slow (about 2–8× real time)." },
   subtitles: { label: "Subtitles", needs: "any", desc: "Generate .srt/.vtt subtitles with Whisper, optionally embedded into a copy of the video." },
 };
-const state = { tool: store.get("tool") in TOOLS ? store.get("tool") : "upscale", engine: store.get("engine") === "seedvr2" ? "seedvr2" : "esrgan", file: null, audioFile: null, opts: null, uploading: false };
+const state = { tool: store.get("tool") in TOOLS ? store.get("tool") : "upscale", engine: ["seedvr2", "relayvsr"].includes(store.get("engine")) ? store.get("engine") : "esrgan", file: null, audioFile: null, opts: null, uploading: false };
 
 // ---------------------------------------------------------------- login
 function showLogin() { $("#login").hidden = false; setTimeout(() => $("#pw").focus(), 50); }
@@ -101,10 +101,14 @@ function renderForm() {
   const O = state.opts; if (!O) return;
   const f = state.file, isVideo = f && f.kind === "video";
   const tool = state.tool;
+  const rv = O.relayvsr && O.relayvsr.supported;
+  if (tool === "upscale" && state.engine === "relayvsr" && !rv) state.engine = "esrgan";
   if (tool === "upscale") {
-    form.append(field("Engine", select("engine", [
+    const engines = [
       { value: "esrgan", label: "Real-ESRGAN (fast, dependable)" },
-      { value: "seedvr2", label: "SeedVR2 (AI restoration, slow, needs lots of GPU memory)" }], state.engine)));
+      { value: "seedvr2", label: "SeedVR2 (AI restoration, slow, needs lots of GPU memory)" }];
+    if (rv) engines.push({ value: "relayvsr", label: "RelayVSR (4× only, NVIDIA GPU, ~10 GB model)" });
+    form.append(field("Engine", select("engine", engines, state.engine)));
     form.elements.engine.addEventListener("change", e => {
       state.engine = e.target.value; store.set("engine", state.engine); renderForm();
     });
@@ -119,6 +123,19 @@ function renderForm() {
       field("Output quality", select("quality", q, "high")),
       h("div", { class: "notice", id: "sizeNote", hidden: true }));
     form.addEventListener("change", updateSizeNote); updateSizeNote();
+  } else if (tool === "upscale" && state.engine === "relayvsr") {
+    const o = O.relayvsr;
+    form.append(h("div", { class: "notice" },
+      (o.ready ? "" : "First run installs RelayVSR's own environment (about 3 GB, a few minutes). ") +
+      (o.models_ready ? "" : "It then downloads its models (about 10 GB). ") +
+      "RelayVSR always upscales exactly 4×, so it suits small sources (about 480p or below); a 1080p source would become 8K."));
+    form.append(
+      field("Output size (short side)", select("target", o.targets.map(v => ({ value: v, label: v ? v + "p (scaled down from 4×)" : "Native 4× (no scaling)" })), 1080), "Scaling down from the 4× result keeps the file a sensible size."),
+      field("Reference spacing", select("window", o.windows.map(v => ({ value: v, label: String(v) })), 16), "Frames between the large model's keyframes. Larger lets the small model do more of the work."),
+      field("De-interlace", select("deinterlace", [{ value: "auto", label: "Auto-detect" }, { value: "always", label: "Always" }, { value: "never", label: "Never" }], "auto"), "Interlaced footage should be de-interlaced first."),
+      field("Output quality", select("quality", q, "high")),
+      h("div", { class: "notice", id: "relayNote", hidden: true }));
+    form.addEventListener("change", updateRelayNote); updateRelayNote();
   } else if (tool === "upscale") {          // engine = SeedVR2
     const o = O.seedvr2;
     const gb = m => m.size + " GB";
@@ -193,6 +210,19 @@ function renderForm() {
   updateAdd();
 }
 
+// RelayVSR: show what the native 4x result is, and what it is scaled to.
+function updateRelayNote() {
+  const note = $("#relayNote"), v = state.file && state.file.video, el = $("#optForm").elements.target;
+  if (!note || !v || !el) { if (note) note.hidden = true; return; }
+  const nw = v.width * 4, nh = v.height * 4, t = Number(el.value);
+  let text = `Native 4× result: ${nw}×${nh}.`;
+  if (t && t < Math.min(nw, nh)) {
+    const s = t / Math.min(nw, nh); text += ` It will be scaled to ${Math.round(nw * s / 2) * 2}×${Math.round(nh * s / 2) * 2}.`;
+  }
+  if (Math.min(v.width, v.height) > 720) text += " This source is large for a 4× model: expect a very slow job. Real-ESRGAN or SeedVR2 fit better.";
+  note.hidden = false; note.textContent = text;
+}
+
 // Show the resulting size, and warn when it is huge (e.g. 1080p x4 = 8K).
 function updateSizeNote() {
   const note = $("#sizeNote"), v = state.file && state.file.video, el = $("#optForm").elements.outscale;
@@ -215,7 +245,7 @@ function readForm() {
     else o[el.name] = el.value;
   }
   if ("offset" in o) o.offset = Number(o.offset) || 0;
-  for (const k of ["outscale", "tile", "mult", "steps", "resolution", "batch"]) if (k in o) o[k] = Number(o[k]);
+  for (const k of ["outscale", "tile", "mult", "steps", "resolution", "batch", "target", "window"]) if (k in o) o[k] = Number(o[k]);
   if ("scale" in o) o.scale = Number(o.scale);
   if ("language" in o && o.language === "") o.language = null;
   return o;
@@ -334,7 +364,7 @@ picker.addEventListener("click", e => { if (e.target === picker) picker.close();
 $("#addBtn").addEventListener("click", async () => {
   const btn = $("#addBtn"); btn.disabled = true;
   try {
-    await post("/jobs", { type: state.tool === "upscale" && state.engine === "seedvr2" ? "seedvr2" : state.tool, path: state.file.path, options: readForm() });
+    await post("/jobs", { type: state.tool === "upscale" && state.engine !== "esrgan" ? state.engine : state.tool, path: state.file.path, options: readForm() });
     toast("Added to queue");
     await refreshJobs();
   } catch (e) { toast(e.message); }
@@ -343,7 +373,7 @@ $("#addBtn").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- queue
 const cards = new Map(); const openLogs = new Set();
-const LABEL = { upscale: "Upscale", seedvr2: "SeedVR2", interpolate: "Frame rate", deinterlace: "De-interlace", combine: "Combine", audio: "Audio", subtitles: "Subtitles" };
+const LABEL = { upscale: "Upscale", seedvr2: "SeedVR2", relayvsr: "RelayVSR", interpolate: "Frame rate", deinterlace: "De-interlace", combine: "Combine", audio: "Audio", subtitles: "Subtitles" };
 const STATUS = { queued: "Queued", running: "Running", done: "Done", error: "Failed", cancelled: "Cancelled" };
 
 function makeCard(j) {

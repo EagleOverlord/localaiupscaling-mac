@@ -28,6 +28,7 @@ import common
 import esrgan_engine
 import gpus
 import jobs as jobs_mod
+import relayvsr_engine
 import rife_engine
 import seedvr2_engine
 import subtitle_engine
@@ -246,6 +247,9 @@ def options(_=api):
             "models": [{"id": k, "desc": v[3], "ready": esrgan_engine.model_ready(k)}
                        for k, v in esrgan_engine.MODELS.items()],
             "outscales": [2, 3, 4], "tiles": [0, 128, 256, 512], "default_tile": esrgan_engine.default_tile()},
+        "relayvsr": {"supported": relayvsr_engine.supported(), "ready": relayvsr_engine.is_setup(),
+                     "models_ready": relayvsr_engine.models_ready(), "windows": list(relayvsr_engine.WINDOWS),
+                     "targets": list(relayvsr_engine.TARGETS)},
         "seedvr2": {
             "ready": seedvr2_engine.is_setup(),
             "models": [{"id": k, "size": v[1], "ready": seedvr2_engine.model_ready(k)}
