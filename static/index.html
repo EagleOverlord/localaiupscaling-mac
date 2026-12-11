@@ -23,6 +23,7 @@
   <div id="sys" class="sys" aria-label="System usage" hidden></div>
   <div class="meta">
     <span id="chip" class="chip" title="Server status">…</span>
+    <button id="modelsBtn" class="ghost" type="button">Models</button>
     <button id="updateBtn" class="ghost" type="button" hidden>Check for updates</button>
     <button id="logout" class="ghost" type="button">Log out</button>
   </div>
@@ -61,6 +62,15 @@
     <button type="button" id="pickClose" class="ghost">Close</button>
   </div>
   <ul id="pickList" class="picklist"></ul>
+</dialog>
+
+<dialog id="modelsDlg">
+  <div class="picker-head">
+    <strong>Models &amp; uploads</strong>
+    <div id="modelsSummary" class="muted path"></div>
+    <button type="button" id="modelsClose" class="ghost">Close</button>
+  </div>
+  <div id="modelsList" class="modelslist"></div>
 </dialog>
 
 <div id="toast" role="status"></div>

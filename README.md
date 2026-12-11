@@ -33,6 +33,7 @@ once, then cached in `./models`).
   also split a single video across all GPUs. A single Real-ESRGAN, RIFE or audio job still uses one
   GPU; it doesn't get faster with more.
 - In-app updates: when GitHub has newer commits an **Update available** button appears in the header.
+- Model manager and uploads: the **Models** button in the header lists every model and tool environment with its size and the free disk space. Delete what you don't use, or download models ahead of time. Deleting is blocked while jobs are queued or running. The same dialog lists your uploaded files with a delete button for each (and **Delete all**); files that queued or running jobs use are always kept.
   It fast-forwards the git checkout, reinstalls dependencies if they changed, and restarts the server.
   It refuses while jobs are queued or running, and when you have local edits.
 - Output above 4K automatically uses hardware HEVC, because hardware H.264 encoders top out around 4K.

@@ -32,6 +32,7 @@ import relayvsr_engine
 import rife_engine
 import seedvr2_engine
 import subtitle_engine
+import model_manager
 import monitor
 import updater
 
@@ -304,6 +305,53 @@ async def update_apply(_=api):
         raise HTTPException(400, str(e))
     updater.restart_soon()
     return res
+
+
+# ------------------------------------------------------------------ model manager
+@app.get("/api/models")
+async def models_list(_=api):
+    return await run_in_threadpool(model_manager.listing)
+
+
+@app.post("/api/models/{mid:path}/download")
+async def models_download(mid: str, _=api):
+    try:
+        model_manager.start_download(mid)
+    except KeyError:
+        raise HTTPException(404, "Unknown model.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@app.post("/api/models/{mid:path}/delete")
+async def models_delete(mid: str, _=api):
+    if any(j["status"] in ("queued", "running") for j in JOBS.list()):
+        raise HTTPException(409, "Jobs are queued or running. Wait for them to finish (or cancel them) first.")
+    try:
+        freed = await run_in_threadpool(model_manager.delete, mid)
+    except KeyError:
+        raise HTTPException(404, "Unknown model.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "freed": freed}
+
+
+@app.get("/api/uploads")
+async def uploads_list(_=api):
+    return await run_in_threadpool(model_manager.uploads_listing)
+
+
+@app.post("/api/uploads/delete")
+async def uploads_delete(request: Request, _=api):
+    body = await request.json()
+    names = [str(n) for n in body.get("names", [])] if isinstance(body, dict) else []
+    if body.get("all"):
+        names = [r["name"] for r in model_manager.uploads_listing()["uploads"]]
+    with JOBS.lock:
+        active = [dict(j) for j in JOBS.jobs.values() if j["status"] in ("queued", "running")]
+    freed, kept = await run_in_threadpool(model_manager.delete_uploads, names, active)
+    return {"ok": True, "freed": freed, "kept": kept}
 
 
 # ------------------------------------------------------------------ jobs

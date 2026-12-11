@@ -511,6 +511,67 @@ async function refreshSys() {
   });
 }
 
+// ---------------------------------------------------------------- model manager
+const modelsDlg = $("#modelsDlg"); let modelsTimer = null;
+async function loadModels() {
+  let d;
+  try { d = await api("/models"); } catch (e) { toast(e.message); return; }
+  $("#modelsSummary").textContent = `${fmtBytes(d.total_bytes)} used · ${fmtBytes(d.free_bytes)} free on disk`;
+  const list = $("#modelsList"), keep = list.scrollTop; list.replaceChildren();
+  let group = null;
+  for (const m of d.models) {
+    if (m.group !== group) { group = m.group; list.append(h("h3", {}, group)); }
+    const sub = m.error ? h("div", { class: "sub err" }, "Failed: " + m.error)
+      : h("div", { class: "sub" }, m.downloading ? "Downloading… " + fmtBytes(m.bytes) + " so far" : m.note);
+    let btn = null;
+    if (m.downloading) btn = h("button", { type: "button", disabled: true }, "Downloading…");
+    else if (m.installed) btn = h("button", { type: "button", onclick: () => deleteModel(m) }, "Delete");
+    else if (m.can_download) btn = h("button", { type: "button", class: "primary", onclick: () => downloadModel(m) }, "Download");
+    list.append(h("div", { class: "mrow" + (m.installed ? "" : " off") },
+      h("div", { class: "info" }, h("div", { class: "nm" }, m.label), sub),
+      h("span", { class: "sz" }, m.installed || m.bytes ? fmtBytes(m.bytes) : "Not installed"),
+      btn || h("span", { class: "sz" }, "")));
+  }
+  try {
+    const u = await api("/uploads");
+    list.append(h("h3", {}, "Uploaded files"),
+      u.uploads.length ? h("div", { class: "mrow" }, h("div", { class: "info" }, h("div", { class: "sub" },
+          `${u.uploads.length} file${u.uploads.length === 1 ? "" : "s"}, ${fmtBytes(u.total_bytes)}. Finished jobs keep their own results; files that queued or running jobs use are kept.`)),
+        h("button", { type: "button", onclick: () => deleteUploads(null, `all ${u.uploads.length} uploaded files`, u.total_bytes) }, "Delete all"))
+        : h("div", { class: "mrow off" }, h("div", { class: "info" }, h("div", { class: "sub" }, "No uploaded files."))));
+    for (const f of u.uploads)
+      list.append(h("div", { class: "mrow" },
+        h("div", { class: "info" }, h("div", { class: "nm" }, f.name), h("div", { class: "sub" }, new Date(f.modified * 1000).toLocaleString())),
+        h("span", { class: "sz" }, fmtBytes(f.bytes)),
+        h("button", { type: "button", onclick: () => deleteUploads([f.name], f.name, f.bytes) }, "Delete")));
+  } catch { /* the models list still works */ }
+  list.scrollTop = keep;
+  clearTimeout(modelsTimer);
+  if (modelsDlg.open) modelsTimer = setTimeout(loadModels, d.models.some(m => m.downloading) ? 1500 : 10000);
+}
+async function downloadModel(m) {
+  try { await post("/models/" + m.id + "/download"); toast("Download started."); } catch (e) { toast(e.message); }
+  loadModels();
+}
+async function deleteModel(m) {
+  if (!confirm(`Delete ${m.label}?\n\nThis frees ${fmtBytes(m.bytes)}. ` +
+      (m.can_download ? "You can download it again later." : "It will be downloaded again automatically the next time a job needs it."))) return;
+  try { const r = await post("/models/" + m.id + "/delete"); toast(`Deleted. Freed ${fmtBytes(r.freed)}.`); } catch (e) { toast(e.message); }
+  loadModels();
+}
+async function deleteUploads(names, what, bytes) {
+  if (!confirm(`Delete ${what}?\n\nThis frees ${fmtBytes(bytes)} and can't be undone.`)) return;
+  try {
+    const r = await post("/uploads/delete", names ? { names } : { all: true });
+    toast(`Deleted. Freed ${fmtBytes(r.freed)}.` + (r.kept.length ? ` Kept ${r.kept.length} in use by jobs.` : ""));
+    if (state.file && (!names || names.includes(state.file.name))) { state.file = null; renderFile(); updateAdd(); }
+  } catch (e) { toast(e.message); }
+  loadModels();
+}
+$("#modelsBtn").addEventListener("click", () => { modelsDlg.showModal(); loadModels(); });
+$("#modelsClose").addEventListener("click", () => modelsDlg.close());
+modelsDlg.addEventListener("click", e => { if (e.target === modelsDlg) modelsDlg.close(); });
+
 // ---------------------------------------------------------------- update
 let updateInfo = null;
 function paintUpdateBtn() {
