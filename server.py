@@ -140,7 +140,7 @@ def me(_=api):
 
 # ------------------------------------------------------------------ file access
 def roots():
-    out = [{"label": "Uploads", "path": jobs_mod.UPLOADS}]
+    out = [{"label": "Uploads", "path": jobs_mod.UPLOADS}, {"label": "Results", "path": jobs_mod.OUTPUTS}]
     lib = HERE / "library"
     lib.mkdir(exist_ok=True)
     out.append({"label": "Library (drop files here on the Mac)", "path": lib})
@@ -420,7 +420,8 @@ def retry_job(jid: str, _=api):
 def delete_job(jid: str, _=api):
     _job(jid)
     if not JOBS.delete(jid):
-        raise HTTPException(400, "Can't delete a job that is queued or running. Cancel it first.")
+        raise HTTPException(400, "Can't delete a job that is queued or running, or whose result another "
+                                 "queued job is using. Cancel or wait for it first.")
     return {"ok": True}
 
 

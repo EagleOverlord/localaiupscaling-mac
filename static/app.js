@@ -445,6 +445,19 @@ function updateCard(c, j) {
     c.key = key; c.actions.replaceChildren();
     if (j.status === "queued" || j.status === "running")
       c.actions.append(h("button", { type: "button", class: "danger", onclick: () => act(() => post(`/jobs/${j.id}/cancel`)) }, "Cancel"));
+    for (const o of j.outputs) {
+      const ext = (o.name.split(".").pop() || "").toLowerCase();
+      const isVid = ["mp4", "mov", "mkv", "avi", "webm", "m4v", "ts"].includes(ext);
+      const isAud = ["wav", "flac", "m4a", "mp3", "aac", "ogg", "opus"].includes(ext);
+      if (j.status === "done" && (isVid || isAud)) {
+        const sel = h("select", { class: "sendto", title: "Use this result as the input for the next step, no re-upload" },
+          h("option", { value: "" }, "Send to…"),
+          ...Object.entries(TOOLS).filter(([id, t]) => isVid || (t.needs === "any" && id !== "combine"))
+            .map(([id, t]) => h("option", { value: id }, t.label)));
+        sel.addEventListener("change", () => sendTo(sel.value, `${j.outdir}/${o.name}`, sel));
+        c.actions.append(sel);
+      }
+    }
     for (const o of j.outputs)
       c.actions.append(h("a", { class: "dl", href: `/api/jobs/${j.id}/files/${encodeURIComponent(o.name)}`, download: o.name }, `⬇ ${o.name} (${fmtBytes(o.size)})`));
     if (j.status === "error" || j.status === "cancelled")
@@ -454,6 +467,16 @@ function updateCard(c, j) {
       c.actions.append(h("button", { type: "button", class: "danger", onclick: () => { if (confirm("Delete this job and its output files?")) act(() => api(`/jobs/${j.id}`, { method: "DELETE" })); } }, "Delete"));
   }
   c.log.hidden = !openLogs.has(j.id);
+}
+
+async function sendTo(tool, path, sel) {
+  if (!tool) return;
+  sel.value = "";
+  state.tool = tool; store.set("tool", tool);
+  renderTabs(); renderForm();
+  await selectPath(path);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  toast(`Ready in ${TOOLS[tool].label}. Choose your options and add it to the queue.`);
 }
 
 async function act(fn, msg) {

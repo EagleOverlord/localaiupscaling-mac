@@ -4,6 +4,7 @@ Jobs and their logs persist to data/jobs.json so the page can be closed and reop
 and the history survives a server restart.
 """
 import json
+import os
 import queue
 import re
 import shutil
@@ -328,6 +329,7 @@ class JobManager:
     def view(self, job, with_log=False):
         with self.lock:
             v = {k: v for k, v in job.items() if k not in ("log", "t0", "p0")}
+            v["outdir"] = str(OUTPUTS / job["id"])
             now = time.time()
             started = job.get("started")
             v["elapsed"] = (now if job["status"] == "running" else job.get("finished") or now) - started if started else None
@@ -365,6 +367,10 @@ class JobManager:
         with self.lock:
             job = self.jobs.get(jid)
             if not job or job["status"] in ("queued", "running"):
+                return False
+            outdir = str(OUTPUTS / jid) + os.sep         # another job may be waiting to use this job's result
+            if any(o["status"] in ("queued", "running") and str(o.get("src", "")).startswith(outdir)
+                   for o in self.jobs.values()):
                 return False
             del self.jobs[jid]
         shutil.rmtree(OUTPUTS / jid, ignore_errors=True)
