@@ -30,6 +30,9 @@ MODELS = {
     "General (RealESRGAN_x4plus)": (
         "RealESRGAN_x4plus.pth", BASE + "v0.1.0/RealESRGAN_x4plus.pth", ("rrdb", 23),
         "Best quality for real-life footage. Slowest."),
+    "General 2× (RealESRGAN_x2plus)": (
+        "RealESRGAN_x2plus.pth", BASE + "v0.2.1/RealESRGAN_x2plus.pth", ("rrdb_x2", 23),
+        "Native 2× (sharper than resizing a 4× result down). Same speed class as General."),
     "Anime (x4plus_anime_6B)": (
         "RealESRGAN_x4plus_anime_6B.pth", BASE + "v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
         ("rrdb", 6), "Anime / illustration, high quality."),
@@ -74,11 +77,12 @@ class RRDB(nn.Module):
 
 
 class RRDBNet(nn.Module):
-    """x4 RRDBNet (RealESRGAN_x4plus and the anime_6B variant)."""
+    """RRDBNet: x4 (RealESRGAN_x4plus, anime_6B) or x2 (RealESRGAN_x2plus, which pixel-unshuffles its input)."""
 
-    def __init__(self, num_block=23, nf=64, gc=32):
+    def __init__(self, num_block=23, nf=64, gc=32, scale=4):
         super().__init__()
-        self.conv_first = nn.Conv2d(3, nf, 3, 1, 1)
+        self.scale = scale
+        self.conv_first = nn.Conv2d(12 if scale == 2 else 3, nf, 3, 1, 1)
         self.body = nn.Sequential(*[RRDB(nf, gc) for _ in range(num_block)])
         self.conv_body = nn.Conv2d(nf, nf, 3, 1, 1)
         self.conv_up1 = nn.Conv2d(nf, nf, 3, 1, 1)
@@ -88,11 +92,17 @@ class RRDBNet(nn.Module):
         self.lrelu = nn.LeakyReLU(0.2, inplace=True)
 
     def forward(self, x):
+        h, w = x.shape[-2:]
+        if self.scale == 2:
+            if h % 2 or w % 2:                                  # pixel-unshuffle needs even sides
+                x = F.pad(x, (0, w % 2, 0, h % 2), mode="reflect")
+            x = F.pixel_unshuffle(x, 2)
         feat = self.conv_first(x)
         feat = feat + self.conv_body(self.body(feat))
         feat = self.lrelu(self.conv_up1(F.interpolate(feat, scale_factor=2, mode="nearest")))
         feat = self.lrelu(self.conv_up2(F.interpolate(feat, scale_factor=2, mode="nearest")))
-        return self.conv_last(self.lrelu(self.conv_hr(feat)))
+        out = self.conv_last(self.lrelu(self.conv_hr(feat)))
+        return out[:, :, :h * self.scale, :w * self.scale]
 
 
 class SRVGGNetCompact(nn.Module):
@@ -100,7 +110,7 @@ class SRVGGNetCompact(nn.Module):
 
     def __init__(self, num_conv=16, nf=64, upscale=4):
         super().__init__()
-        self.upscale = upscale
+        self.upscale = self.scale = upscale
         body = [nn.Conv2d(3, nf, 3, 1, 1), nn.PReLU(num_parameters=nf)]
         for _ in range(num_conv):
             body += [nn.Conv2d(nf, nf, 3, 1, 1), nn.PReLU(num_parameters=nf)]
@@ -163,7 +173,10 @@ def load_model(name, log=print, cancel=None):
         return _cache[key]
     path = download_model(name, log, cancel)
     kind, n = MODELS[name][2]
-    net = RRDBNet(num_block=n) if kind == "rrdb" else SRVGGNetCompact(num_conv=n)
+    if kind == "compact":
+        net = SRVGGNetCompact(num_conv=n)
+    else:
+        net = RRDBNet(num_block=n, scale=2 if kind == "rrdb_x2" else 4)
     sd = torch.load(path, map_location="cpu", weights_only=True)
     sd = sd.get("params_ema", sd.get("params", sd))
     net.load_state_dict(sd, strict=True)
@@ -205,19 +218,20 @@ def upscale_tensor(net, img, tile=256, pad=16):
 
 
 def _upscale_tensor(net, img, tile, pad):
-    """img: 1x3xHxW float 0..1 on device -> 1x3x(4H)x(4W). Tiled to bound memory."""
+    """img: 1x3xHxW float 0..1 on device -> 1x3x(sH)x(sW), s = the model's native scale. Tiled to bound memory."""
+    s = getattr(net, "scale", 4)
     _, _, h, w = img.shape
     if tile <= 0 or (h <= tile and w <= tile):
         return net(img)
-    out = torch.zeros(1, 3, h * 4, w * 4, device=img.device)
+    out = torch.zeros(1, 3, h * s, w * s, device=img.device)
     for y in range(0, h, tile):
         for x in range(0, w, tile):
             y0, y1 = max(y - pad, 0), min(y + tile + pad, h)
             x0, x1 = max(x - pad, 0), min(x + tile + pad, w)
             o = net(img[:, :, y0:y1, x0:x1])
-            ty, tx = (y - y0) * 4, (x - x0) * 4
-            th, tw = min(tile, h - y) * 4, min(tile, w - x) * 4
-            out[:, :, y * 4:y * 4 + th, x * 4:x * 4 + tw] = o[:, :, ty:ty + th, tx:tx + tw]
+            ty, tx = (y - y0) * s, (x - x0) * s
+            th, tw = min(tile, h - y) * s, min(tile, w - x) * s
+            out[:, :, y * s:y * s + th, x * s:x * s + tw] = o[:, :, ty:ty + th, tx:tx + tw]
     return out
 
 

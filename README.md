@@ -119,6 +119,7 @@ GPU is generally several times faster than this for every tool:
 | Task | Time per frame |
 |---|---|
 | Upscale, General (`RealESRGAN_x4plus`) | 2.9 s |
+| Upscale, General 2× (`RealESRGAN_x2plus`) | similar to General |
 | Upscale, Anime 6B | 1.0 s |
 | Upscale, Anime video (`animevideov3`) | 0.10 s |
 | Upscale, General compact (`realesr-general-x4v3`) | 0.09 s (480p→1080p frame, M1 Max) |

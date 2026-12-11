@@ -117,11 +117,16 @@ function renderForm() {
     const o = O.upscale;
     form.append(
       field("Model", select("model", o.models.map(m => ({ value: m.id, label: m.id + note(m.ready) })), o.models[0].id), "General = best quality, slowest. General compact = real footage, much faster. Anime video = fastest."),
-      field("Output scale", radios("outscale", o.outscales.map(v => ({ value: v, label: v + "×" })), 4), "Models upscale 4×; 2× and 3× are resized down afterwards."),
+      field("Output scale", radios("outscale", o.outscales.map(v => ({ value: v, label: v + "×" })), 4), "Most models upscale 4× natively; 2× and 3× are resized down afterwards. The 2× model is native 2×."),
       field("Tile size", select("tile", o.tiles.map(v => ({ value: v, label: v ? String(v) : "Whole frame" })), o.default_tile ?? 256), "Smaller tiles use less memory."),
       field("De-interlace", select("deinterlace", [{ value: "auto", label: "Auto-detect" }, { value: "always", label: "Always" }, { value: "never", label: "Never" }], "auto"), "For broadcast/DVD footage with combing on motion. Auto checks a sample of frames."),
       field("Output quality", select("quality", q, "high")),
       h("div", { class: "notice", id: "sizeNote", hidden: true }));
+    form.elements.model.addEventListener("change", e => {      // pick the matching scale for the 2× model
+      const native = /x2/i.test(e.target.value) ? "2" : "4";
+      if (form.elements.outscale) form.elements.outscale.value = native;
+      updateSizeNote();
+    });
     form.addEventListener("change", updateSizeNote); updateSizeNote();
   } else if (tool === "upscale" && state.engine === "relayvsr") {
     const o = O.relayvsr;
@@ -268,6 +273,7 @@ function renderFile() {
   if (f.audio) bits.push(`${Math.round(f.audio.rate / 100) / 10} kHz ${f.audio.channels} ch ${f.audio.codec}`);
   const dur = f.audio?.duration || (f.video && f.video.frames / f.video.fps) || 0;
   if (dur) bits.push(fmtDur(dur));
+  if (f.video && f.video.frames > 0) bits.push(`${f.video.frames.toLocaleString()} frames`);
   bits.push(fmtBytes(f.size));
   box.append(h("div", { class: "name" }, f.name), h("div", { class: "muted" }, bits.join("  ·  ")));
   if (TOOLS[state.tool].needs === "video" && f.kind !== "video")
