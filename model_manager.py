@@ -89,7 +89,7 @@ def _entries():
         lambda log, cancel: seedvr2_engine.setup(log, cancel))
 
     add("ffmpeg-placebo", "Upscale: GLSL shaders", "ffmpeg with libplacebo (runs the shaders)",
-        "Installed with Homebrew on a Mac (ffmpeg-full, keg-only; your normal ffmpeg is untouched), or apt on Linux if the server is root.",
+        "Installed with Homebrew on a Mac (ffmpeg-full and MoltenVK, about 1 GB with dependencies), or apt on Linux if the server is root.",
         [], shader_engine.supported(), lambda log, cancel: shader_engine.install(log, cancel))
     def get_shaders(log, cancel):
         for label in shader_engine.PRESETS:

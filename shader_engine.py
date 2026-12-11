@@ -104,7 +104,7 @@ def status():
         if ok:
             return {"supported": True, "ffmpeg": f, "reason": ""}
         reasons.append(why)
-    hint = ("brew install ffmpeg-full" if paths.IS_MAC else
+    hint = ("brew install ffmpeg-full molten-vk" if paths.IS_MAC else
             "use an ffmpeg with libplacebo (the Ubuntu apt build has it) and a working Vulkan driver")
     return {"supported": False, "ffmpeg": None,
             "reason": f"Needs an ffmpeg with libplacebo and Vulkan ({reasons[0] if reasons else 'ffmpeg not found'}). {hint}."}
@@ -126,7 +126,7 @@ def install(log=print, cancel=None):
                                              if os.path.exists(p)), None)
         if not brew:
             raise RuntimeError("Homebrew isn't installed. Install it from https://brew.sh, then try again.")
-        cmd = [brew, "install", "ffmpeg-full"]
+        cmd = [brew, "install", "ffmpeg-full", "molten-vk"]       # molten-vk = Vulkan on top of Metal
     else:
         apt = shutil.which("apt-get")
         if not apt:
